@@ -202,8 +202,12 @@ function render(d) {
   );
 
   $("memories").innerHTML =
-    d.db.memories.map((m) => `<li>${esc(m.note)}</li>`).join("") ||
-    '<li class="muted">none</li>';
+    d.db.memories
+      .map(
+        (m) =>
+          `<li>${esc(m.note)}${m.pinned ? ' <span class="muted">(always remembered)</span>' : ""}</li>`,
+      )
+      .join("") || '<li class="muted">none</li>';
   const chat = $("chat");
   const atBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 40;
   chat.innerHTML =

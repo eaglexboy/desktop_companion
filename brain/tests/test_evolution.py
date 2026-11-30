@@ -1249,3 +1249,76 @@ async def test_applying_on_a_locked_model_keeps_it_locked_and_never_unlocks_it(
         evolution.look_locked() is True
     )  # the companion still will not redesign it
     assert evolution._store.get_agent_state("look_unlocked_for") is None
+
+
+@pytest.mark.asyncio
+async def test_a_personality_can_lock_a_generated_look_or_free_an_imported_one(
+    tmp_path, monkeypatch
+):
+    settings, evolution = _evolution_on_custom_look(
+        tmp_path, monkeypatch, json.dumps({"wardrobe": {"outfit": "vest"}})
+    )
+    store = evolution._store
+    await _publish(evolution)  # a generated look: free by default
+    assert evolution.look_policy() == "auto" and not evolution.look_locked()
+
+    store.set_agent_state("look_policy", "locked")
+    assert evolution.look_locked() is True
+    assert "keeping this look for now" in await evolution.change_appearance(
+        "put on a vest"
+    )
+    await asyncio.gather(*evolution._background_tasks)
+    assert _manifest(settings).current_version == 1  # nothing was built
+
+    # the user's own word frees it again, and the policy goes back to automatic
+    assert "free to change" in await evolution.change_appearance(
+        "You can change your look if you want"
+    )
+    assert evolution.look_policy() == "auto" and not evolution.look_locked()
+
+    # "unlocked" frees an imported model that would otherwise be kept
+    await _publish(evolution, base_template="custom:miss")
+    assert evolution.look_locked() is True
+    store.set_agent_state("look_policy", "unlocked")
+    assert evolution.look_locked() is False
+
+
+@pytest.mark.asyncio
+async def test_an_accessories_only_personality_changes_nothing_but_its_accessories(
+    tmp_path, monkeypatch
+):
+    # The designer overreaches (a new body, outfit and palette); only the accessory is kept.
+    reply = json.dumps(
+        {
+            "base_template": "custom:other",
+            "wardrobe": {"outfit": "vest"},
+            "palette": {"primary": "#112233"},
+            "accessories": {"socket_eyes": "glasses"},
+        }
+    )
+    settings, evolution = _evolution_on_custom_look(
+        tmp_path, monkeypatch, reply, reply
+    )
+    await _publish(evolution)  # a generated look, version 1
+    evolution._store.set_agent_state("look_policy", "accessories")
+    assert evolution.look_locked() is False
+
+    assert "put something together" in await evolution.change_appearance(
+        "put on glasses"
+    )
+    await asyncio.gather(*evolution._background_tasks)
+    look = evolution.current_look_spec()
+    before = _minimal_look()
+    assert look.accessories.socket_eyes == "glasses"
+    assert look.base_template == before.base_template
+    assert look.wardrobe == before.wardrobe and look.palette == before.palette
+    assert _manifest(settings).current_version == 2
+
+    # naming another model is refused, and a word that frees the look clears the rule
+    assert "accessories" in await evolution.change_appearance(
+        "become the other model"
+    )
+    assert "free to change" in await evolution.change_appearance(
+        "You can change your look if you want"
+    )
+    assert evolution.look_policy() == "auto"

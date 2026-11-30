@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from brain.constants import KILOBYTE
 from brain.skills.agentskills import AgentSkill
 
 # Tools whose mere mention in `allowed-tools` means the skill wants to change
@@ -132,7 +133,11 @@ def scan_text(text: str, where: str = "SKILL.md") -> list[Finding]:
         if m:
             found.append(
                 Finding(
-                    name, severity, description, where, m.group(0)[:_MAX_MATCH_CHARS]
+                    name,
+                    severity,
+                    description,
+                    where,
+                    m.group(0)[:_MAX_MATCH_CHARS],
                 )
             )
     return found
@@ -140,8 +145,11 @@ def scan_text(text: str, where: str = "SKILL.md") -> list[Finding]:
 
 def scan_skill(skill: AgentSkill) -> list[Finding]:
     """Scans the instruction body and the text references the agent would read.
-    Never reads scripts/ as prose -- those are judged by being scripts at all."""
-    findings = scan_text(skill.description, "description") + scan_text(skill.body)
+    Never reads scripts/ as prose -- those are judged by being scripts at all.
+    """
+    findings = scan_text(skill.description, "description") + scan_text(
+        skill.body
+    )
     if skill.path is not None:
         for sub in ("references", "assets"):
             for f in (
@@ -155,7 +163,7 @@ def scan_skill(skill: AgentSkill) -> list[Finding]:
                     and f.suffix.lower()
                     in {".md", ".txt", ".json", ".yaml", ".yml", ".toml"}
                 )
-                if text_file and f.stat().st_size <= 256 * 1024:
+                if text_file and f.stat().st_size <= 256 * KILOBYTE:
                     findings += scan_text(
                         f.read_text(encoding="utf-8", errors="replace"),
                         f.relative_to(skill.path).as_posix(),
@@ -179,11 +187,17 @@ def find_symlinks(root: Path) -> list[Path]:
     be able to point at files outside itself."""
     if root.is_symlink():
         return [root]
-    return [p for p in root.rglob("*") if p.is_symlink()] if root.exists() else []
+    return (
+        [p for p in root.rglob("*") if p.is_symlink()] if root.exists() else []
+    )
 
 
 def classify(
-    *, imported: bool, findings: list[Finding], dangerous: list[str], has_scripts: bool
+    *,
+    imported: bool,
+    findings: list[Finding],
+    dangerous: list[str],
+    has_scripts: bool,
 ) -> TrustTier:
     if not imported:
         return TrustTier.LOCAL

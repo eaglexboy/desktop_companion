@@ -42,6 +42,7 @@ from brain.appearance.manifest import (
     manifest_path,
     save_manifest,
 )
+from brain.constants import GIGABYTE, MEGABYTE
 
 FORMAT = 1
 MANIFEST = "bundle.json"
@@ -66,14 +67,14 @@ LOOK_MEMBERS = (
     "look/look.png",
 )  # the one finished look a bundle may carry
 
-FAT32_LIMIT = 4 * 1024**3 - 1  # a thumb drive formatted FAT32 cannot hold a bigger file
+FAT32_LIMIT = (
+    4 * GIGABYTE - 1
+)  # a thumb drive formatted FAT32 cannot hold a bigger file
 MAX_UNPACKED_BYTES = (
-    8 * 1024**3
+    8 * GIGABYTE
 )  # an import refuses a bundle that unpacks to more than this
-MAX_MANIFEST_BYTES = 8 * 1024**2
-MAX_PATH_CHARS = (
-    150  # a Windows path is 260 characters in all, the deploy directory's included
-)
+MAX_MANIFEST_BYTES = 8 * MEGABYTE
+MAX_PATH_CHARS = 150  # a Windows path is 260 characters in all, the deploy directory's included
 
 _RESERVED = {
     "con",
@@ -128,7 +129,11 @@ def safe_member(name: str) -> str | None:
     if name in LOOK_MEMBERS:
         return None
     allowed = MODEL_DIRS + DERIVED_DIRS
-    if len(path.parts) < 3 or path.parts[0] != "assets" or path.parts[1] not in allowed:
+    if (
+        len(path.parts) < 3
+        or path.parts[0] != "assets"
+        or path.parts[1] not in allowed
+    ):
         return "not under a model folder"
     if path.suffix.lower() not in ALLOWED_SUFFIXES:
         return f"a {path.suffix or 'file without a suffix'} is not a model file"
@@ -144,10 +149,14 @@ class ExportReport:
     skipped: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     models: dict[str, list[str]] = field(default_factory=dict)
-    look: int | None = None  # the version of the look the bundle carries, if it does
+    look: int | None = (
+        None  # the version of the look the bundle carries, if it does
+    )
 
 
-def _gather(assets: Path, derived: bool) -> tuple[list[tuple[str, Path]], list[str]]:
+def _gather(
+    assets: Path, derived: bool
+) -> tuple[list[tuple[str, Path]], list[str]]:
     """[(name in the bundle, file)] for every model file, and what was left out."""
     folders = MODEL_DIRS + (DERIVED_DIRS if derived else ())
     found, skipped = [], []
@@ -228,7 +237,9 @@ def _look_to_carry(
     except (ValidationError, ValueError) as exc:
         raise BundleError(f"the manifest cannot be read: {exc}") from None
     if manifest is None:
-        raise BundleError("this install has no looks yet: there is none to include")
+        raise BundleError(
+            "this install has no looks yet: there is none to include"
+        )
     entry = manifest.get_version(
         version if version is not None else manifest.current_version
     )
@@ -261,7 +272,8 @@ def export_bundle(
     look_version: int | None = None,
 ) -> ExportReport:
     """Writes every model of `deploy_dir` to the .zip `out` (atomically: a failed export leaves no file),
-    and with `include_look` one finished look (the current one, or `look_version`)."""
+    and with `include_look` one finished look (the current one, or `look_version`).
+    """
     assets = deploy_dir / "assets"
     if not assets.is_dir():
         raise BundleError(f"{assets} does not exist: nothing to export")
@@ -363,7 +375,9 @@ def export_bundle(
                         "HEAD",
                     ]
                 ),
-                "models": {kind: sorted(names) for kind, names in models.items()},
+                "models": {
+                    kind: sorted(names) for kind, names in models.items()
+                },
                 "look": look_info,
                 "files": manifest_files,
             }
@@ -390,10 +404,14 @@ class ImportReport:
     unchanged: list[str] = field(default_factory=list)
     replaced: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)  # licence terms of what came in
+    notes: list[str] = field(
+        default_factory=list
+    )  # licence terms of what came in
     derived_missing: list[str] = field(default_factory=list)
     manifest: dict = field(default_factory=dict)
-    look: str = ""  # what became of the look the bundle carries ("" if it carries none)
+    look: str = (
+        ""  # what became of the look the bundle carries ("" if it carries none)
+    )
 
 
 def _look_in(bundle: zipfile.ZipFile, listed: dict) -> AssetVersionEntry | None:
@@ -401,9 +419,13 @@ def _look_in(bundle: zipfile.ZipFile, listed: dict) -> AssetVersionEntry | None:
     if "look/look.glb" not in listed or "look/entry.json" not in listed:
         return None
     try:
-        entry = AssetVersionEntry.model_validate_json(bundle.read("look/entry.json"))
+        entry = AssetVersionEntry.model_validate_json(
+            bundle.read("look/entry.json")
+        )
     except (ValidationError, ValueError) as exc:
-        raise BundleError(f"look/entry.json is not a look record: {exc}") from None
+        raise BundleError(
+            f"look/entry.json is not a look record: {exc}"
+        ) from None
     if entry.sha256 != listed["look/look.glb"]["sha256"]:
         raise BundleError("the look's file is not the one its record describes")
     return entry
@@ -413,9 +435,12 @@ def _seed_look(
     bundle: zipfile.ZipFile, entry: AssetVersionEntry, deploy_dir: Path
 ) -> None:
     """Sets the look up as version 1 and the current look, the way a first publish does: the file into
-    assets/ and data/current/, then the manifest, which is what points at them."""
+    assets/ and data/current/, then the manifest, which is what points at them.
+    """
     data = bundle.read("look/look.glb")
-    one = entry.model_copy(update={"version": 1, "glb_filename": glb_filename_for(1)})
+    one = entry.model_copy(
+        update={"version": 1, "glb_filename": glb_filename_for(1)}
+    )
     for folder in (deploy_dir / "assets", deploy_dir / "data" / "current"):
         folder.mkdir(
             parents=True, exist_ok=True
@@ -424,7 +449,9 @@ def _seed_look(
     atomic_write(deploy_dir / "data" / "current" / one.glb_filename, data)
     if "look/look.png" in bundle.namelist():
         (deploy_dir / "looks").mkdir(parents=True, exist_ok=True)
-        atomic_write(deploy_dir / "looks" / "look-v1.png", bundle.read("look/look.png"))
+        atomic_write(
+            deploy_dir / "looks" / "look-v1.png", bundle.read("look/look.png")
+        )
     save_manifest(deploy_dir, AssetManifest(current_version=1, versions=[one]))
 
 
@@ -432,16 +459,25 @@ def read_manifest(bundle: zipfile.ZipFile) -> dict:
     try:
         info = bundle.getinfo(MANIFEST)
     except KeyError:
-        raise BundleError(f"this is not a model bundle: it has no {MANIFEST}") from None
+        raise BundleError(
+            f"this is not a model bundle: it has no {MANIFEST}"
+        ) from None
     if info.file_size > MAX_MANIFEST_BYTES:
-        raise BundleError(f"{MANIFEST} is {info.file_size} bytes: not a model bundle")
+        raise BundleError(
+            f"{MANIFEST} is {info.file_size} bytes: not a model bundle"
+        )
     try:
         manifest = json.loads(bundle.read(MANIFEST))
     except ValueError:
         raise BundleError(f"{MANIFEST} is not valid JSON") from None
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+    if not isinstance(manifest, dict) or not isinstance(
+        manifest.get("files"), dict
+    ):
         raise BundleError(f"{MANIFEST} has no list of files")
-    if not isinstance(manifest.get("format"), int) or manifest["format"] > FORMAT:
+    if (
+        not isinstance(manifest.get("format"), int)
+        or manifest["format"] > FORMAT
+    ):
         raise BundleError(
             f"this bundle is format {manifest.get('format')!r}; this install reads format {FORMAT} and earlier: update it"
         )
@@ -463,7 +499,9 @@ def _verify(bundle: zipfile.ZipFile, manifest: dict) -> None:
         if problem:
             raise BundleError(f"{name}: {problem}")
         if name not in members:
-            raise BundleError(f"{name} is in the manifest but not in the bundle")
+            raise BundleError(
+                f"{name} is in the manifest but not in the bundle"
+            )
         if (
             not isinstance(entry, dict)
             or not isinstance(entry.get("size"), int)
@@ -481,7 +519,9 @@ def _verify(bundle: zipfile.ZipFile, manifest: dict) -> None:
         )
 
 
-def _extract(bundle: zipfile.ZipFile, name: str, dest: Path, expected: str) -> None:
+def _extract(
+    bundle: zipfile.ZipFile, name: str, dest: Path, expected: str
+) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     with bundle.open(name) as source, dest.open("wb") as target:
@@ -505,12 +545,18 @@ def _licence_notes(bundle: zipfile.ZipFile, manifest: dict) -> list[str]:
         except (KeyError, ValueError):
             continue
         for note in data.get("notes", []):
-            notes.append(f"{PurePosixPath(name).stem.removesuffix('.credits')}: {note}")
+            notes.append(
+                f"{PurePosixPath(name).stem.removesuffix('.credits')}: {note}"
+            )
     return notes
 
 
 def import_bundle(
-    bundle_path: Path, deploy_dir: Path, *, replace: bool = False, dry_run: bool = False
+    bundle_path: Path,
+    deploy_dir: Path,
+    *,
+    replace: bool = False,
+    dry_run: bool = False,
 ) -> ImportReport:
     """Puts the models of a bundle into `deploy_dir`. A file that is already there with the same contents is
     left; one that differs is a conflict and is left too, unless `replace`. Nothing is written until every
@@ -529,7 +575,9 @@ def import_bundle(
         assets = deploy_dir / "assets"
         plan: list[tuple[str, Path]] = []
         carried = _look_in(bundle, listed)
-        seed_look = carried is not None and not manifest_path(deploy_dir).is_file()
+        seed_look = (
+            carried is not None and not manifest_path(deploy_dir).is_file()
+        )
         if carried is not None:
             report.look = (
                 f"set up as version 1 and the current look (it was version {carried.version})"
@@ -546,12 +594,15 @@ def import_bundle(
                     (
                         p
                         for p in dest.parent.iterdir()
-                        if p.name.lower() == dest.name.lower() and p.name != dest.name
+                        if p.name.lower() == dest.name.lower()
+                        and p.name != dest.name
                     ),
                     None,
                 )
             if clash is not None:
-                report.conflicts.append(f"{name} (there is already {clash.name})")
+                report.conflicts.append(
+                    f"{name} (there is already {clash.name})"
+                )
             elif dest.is_file():
                 if sha256_of(dest) == listed[name]["sha256"]:
                     report.unchanged.append(name)
@@ -574,7 +625,9 @@ def import_bundle(
             for n in listed
             if n.startswith("assets/animation_library_body/")
         }
-        report.derived_missing = sorted(b for b in bodies if b not in have_derived)
+        report.derived_missing = sorted(
+            b for b in bodies if b not in have_derived
+        )
 
         if dry_run:  # the contents are still read, so a damaged bundle is found
             for name in sorted(listed):

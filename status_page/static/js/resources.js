@@ -4,6 +4,7 @@
 import { $, esc, fmtClock, getJSON } from "./util.js";
 import { on } from "./bus.js";
 import { valueAt } from "./series.js";
+import { GIGABYTE, MEGABYTE } from "./units.js";
 
 const SERIES_VARS = ["--s1", "--s2", "--s3", "--s4", "--s5"];
 const MARGIN = { l: 68, r: 12, t: 10, b: 28 };
@@ -273,8 +274,8 @@ const board = { last: null, sparks: { anon: null, gpu: null } };
 const mb = (v) =>
   v == null
     ? "—"
-    : v >= 1_024
-      ? `${(v / 1_024).toFixed(1)} GB`
+    : v >= GIGABYTE / MEGABYTE
+      ? `${(v / (GIGABYTE / MEGABYTE)).toFixed(1)} GB`
       : `${Math.round(v)} MB`;
 const isCard = (proc) => proc === "gpu card" || proc.endsWith("/gpu card");
 const hostOf = (proc) => proc.split("/")[0];

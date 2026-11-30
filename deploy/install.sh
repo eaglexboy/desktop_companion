@@ -173,6 +173,8 @@ echo "   enable with: systemctl --user enable --now deskmate-brain.service deskm
 echo "   (deskmate-overlay.service once overlay/build/deskmate_overlay has been built)"
 echo "   (deskmate-resources-agent.service once you have written resources-agent.toml: docs/SPEC_RESOURCE_SIDECAR.md)"
 
+echo "   (optional: characters beyond the default are made on the Admin app's Personalities page; see README, First start)"
+
 echo "=========================================================="
 echo " install.sh complete."
 echo "=========================================================="

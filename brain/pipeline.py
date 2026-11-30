@@ -16,7 +16,7 @@ from pathlib import Path
 
 from brain.app_state import AppState
 from brain.appearance.manifest import load_manifest
-from brain.events import begin_turn, emit
+from brain.events import begin_turn, emit, llm_purpose
 from brain.ipc.server import project_manifest
 from brain.language import (
     detect_language_request,
@@ -29,6 +29,7 @@ from brain.language import (
 )
 from brain.messages import has_language, message
 from brain.personality.prompts import build_system_prompt, rank_memory_notes
+from brain.personality.state import MAX_STANDING_IN_PROMPT
 from brain.presence.desktop_bridge import PresenceState
 from brain.presence.placement import (
     ScreenInfo,
@@ -45,6 +46,7 @@ from brain.skills.reply import (
     is_structured,
     parse_reply,
 )
+from brain.skills.transcribe import requested_path, transcribe_file
 from brain.voice.delivery import pick_delivery
 from brain.voice.lipsync import extract_visemes_if_needed
 from brain.voice.plaintext import to_plain_speech
@@ -254,7 +256,12 @@ async def _speak(
     # stop speech -- the pool just uses each engine's own default voice.
     remote_params = None
     try:
-        selection = state.voice_selector.select()
+        # A personality that brings its own voice keeps it (ADR_PERSONALITY_PROFILES 2.6).
+        selection = (
+            None
+            if state.personalities.owns_voice
+            else state.voice_selector.select()
+        )
         if selection is not None:
             remote_params = {selection.instance: {"seed": selection.seed}}
     except Exception:
@@ -455,12 +462,14 @@ async def _handle_chat_text(
     )
     system_prompt = build_system_prompt(
         agent_name=store.get_identity_name(),
+        persona=store.get_persona(),
+        standing_notes=_standing_notes(store, text),
         traits=store.get_traits(),
         mood=store.get_mood(),
         memory_notes=[
             n.note
             for n in rank_memory_notes(
-                store.recent_memory_notes(limit=20), text
+                state.personalities.memory_candidates(limit=20), text
             )[:10]
         ],
         look_summary=state.evolution.look_context(),
@@ -557,6 +566,12 @@ async def _handle_chat_text(
                     else SkillCall("set_language", {"code": requested_language})
                 ),
             ]
+        # And for a transcript of a file the user named: their path is the one used.
+        if audio_path := requested_path(text):
+            actions = [
+                SkillCall("transcribe_audio", {"path": audio_path}),
+                *(a for a in actions if a.skill != "transcribe_audio"),
+            ]
         if not any(a.skill == "change_look" for a in actions):
             if state.evolution.is_direct_look_request(text):
                 actions = [
@@ -585,6 +600,7 @@ async def _handle_chat_text(
         ):
             result.text = to_plain_speech(ran[-1]["result"], language)
     if not result.text:
+        _start_after_reply(state, language)
         emit(
             "turn.reply",
             {
@@ -630,11 +646,101 @@ async def _handle_chat_text(
             "language": reply_language,
         },
     )
-    if speak:
-        await _speak(
-            state, result.text, utterance_id=utterance_id, language=language
-        )
+    try:
+        if speak:
+            await _speak(
+                state,
+                result.text,
+                utterance_id=utterance_id,
+                language=language,
+            )
+    finally:
+        _start_after_reply(state, language)
     return utterance_id
+
+
+# A transcript up to this long is read out; a longer one is only announced.
+_MAX_SPOKEN_TRANSCRIPT = 400
+# How much of a transcript goes into the conversation; the file has all of it.
+_MAX_SHOWN_TRANSCRIPT = 1500
+
+
+def _start_after_reply(state: AppState, language: str) -> None:
+    """Starts the jobs this turn's skills queued, now that its reply is out."""
+    jobs, state.after_reply = state.after_reply, []
+    for _kind, name, audio in jobs:
+        task = asyncio.create_task(
+            _report_transcript(state, language, name, audio)
+        )
+        state.background_tasks.append(task)
+        task.add_done_callback(state.background_tasks.remove)
+
+
+async def _report_transcript(
+    state: AppState, language: str, name: str, audio: Path | None
+) -> None:
+    """Transcribes `audio` and tells the user how it went."""
+    spoken = None
+    if audio is None:
+        shown = message(language, "transcribe.missing", file=name)
+    else:
+        try:
+            text, saved = await transcribe_file(
+                state.streaming_stt.coordinator, audio
+            )
+        except Exception as exc:
+            logger.exception("transcribing %s failed", audio)
+            emit("transcribe.failed", {"file": audio.name, "error": str(exc)})
+            shown = message(language, "transcribe.failed", file=audio.name)
+        else:
+            if not text:
+                shown = message(language, "transcribe.empty", file=audio.name)
+            else:
+                emit(
+                    "transcribe.done",
+                    {"file": str(audio), "saved": saved and str(saved)},
+                )
+                summary = message(
+                    language,
+                    "transcribe.saved" if saved else "transcribe.unsaved",
+                    file=audio.name,
+                    saved=saved.name if saved else "",
+                )
+                excerpt = text
+                if len(text) > _MAX_SHOWN_TRANSCRIPT:
+                    excerpt = text[:_MAX_SHOWN_TRANSCRIPT].rstrip() + "…"
+                shown = message(
+                    language,
+                    "transcribe.heading",
+                    file=audio.name,
+                    text=excerpt,
+                )
+                if len(text) > _MAX_SPOKEN_TRANSCRIPT:
+                    spoken = summary
+                if spoken or saved is None:
+                    shown = f"{summary} {shown}"
+    state.store.log_interaction(
+        "assistant", shown, provider="transcribe", language=language
+    )
+    utterance_id = f"utt_{int(time.time() * 1000)}"
+    await state.hub.broadcast(
+        "chat_response",
+        {
+            "utterance_id": utterance_id,
+            "text": shown,
+            "provider": "transcribe",
+            "escalated": False,
+            "rationale": "",
+            "language": language,
+        },
+    )
+    await _speak(
+        state,
+        spoken or shown,
+        utterance_id=utterance_id,
+        language=language,
+        notify=False,
+    )
 
 
 async def _handle_presence_update(
@@ -731,6 +837,8 @@ async def _handle_appearance_progress(state: AppState, payload: dict) -> None:
     stage = payload["stage"]
     if stage == "done":
         await _broadcast_hot_reload(state)
+        # What the active personality now wears is part of what is saved for it.
+        await asyncio.to_thread(state.personalities.snapshot, "look")
     if payload["source"] == "autonomous" and stage != "done":
         return
     await state.hub.broadcast("appearance_progress", payload)
@@ -781,11 +889,21 @@ async def _handle_presence_transition(
     )
     if greeting is None:
         return
+    # The character writes its own greeting (the fixed line is the fallback), while the
+    # overlay is awaited. A just-revealed look keeps its show-off line: that is news.
+    writer = (
+        None
+        if revealed
+        else asyncio.create_task(_write_return_greeting(state, greeting))
+    )
     # A broadcast reaches only whoever is connected right now, and on a wake
     # from suspend the overlay can reconnect a moment after the brain notices
     # the return. Wait briefly; failing that, hold the greeting for the next
     # connection instead of speaking to nobody.
-    if not await _wait_for_overlay(state, _GREETING_CLIENT_WAIT_S):
+    connected = await _wait_for_overlay(state, _GREETING_CLIENT_WAIT_S)
+    if writer is not None:
+        greeting = await writer
+    if not connected:
         state.pending_greeting = (greeting, time.time())
         logger.info(
             "no overlay connected after %.0fs; greeting held until one connects",
@@ -843,6 +961,10 @@ def _deliver_pending_greeting(state: AppState) -> asyncio.Task | None:
 async def _deliver_greeting(state: AppState, greeting: str) -> None:
     # Stamped on delivery, so a greeting nobody received does not use up the cooldown.
     state.store.set_agent_state("last_greeting_timestamp", str(time.time()))
+    state.store.set_agent_state(
+        "recent_greetings",
+        json.dumps([*_recent_greetings(state), greeting][-_RECENT_GREETINGS:]),
+    )
     # Same delivery as a model reply: stored in the conversation (so chat and
     # the model's history see it) and sent as chat_response before the voice.
     language = state.language.autonomous()
@@ -901,3 +1023,103 @@ def _return_greeting(state: AppState, *, revealed: bool) -> str | None:
         ["greet.return.welcome", "greet.return.hey", "greet.return.ready"]
     )
     return message(language, key, part=part)
+
+
+# How many earlier return greetings the character is shown so it does not repeat them, and how
+# long it may take to write one before the fixed line is used instead.
+_RECENT_GREETINGS = 6
+_GREETING_WRITE_TIMEOUT_S = 15.0
+_MAX_GREETING_CHARS = 300
+
+
+def _recent_greetings(state: AppState) -> list[str]:
+    try:
+        value = json.loads(
+            state.store.get_agent_state("recent_greetings") or "[]"
+        )
+    except ValueError:
+        return []
+    return [g for g in value if isinstance(g, str)][-_RECENT_GREETINGS:]
+
+
+def _standing_notes(store, turn: str = "") -> list[str]:
+    """The pinned notes for one prompt: the few most relevant to the user's message (newest
+    first among equals, and with no message simply the newest)."""
+    return [
+        n.note
+        for n in rank_memory_notes(store.pinned_memory_notes(), turn)[
+            :MAX_STANDING_IN_PROMPT
+        ]
+    ]
+
+
+async def _model_greeting(state: AppState, instruction: str) -> str | None:
+    """One short greeting written by the model with the character's own system prompt (its
+    persona, traits, mood, look and memories), or None if it cannot be had. Never raises.
+    """
+    if state.local_pool.is_empty:
+        return None
+    try:
+        system_prompt = build_system_prompt(
+            agent_name=state.store.get_identity_name(),
+            persona=state.store.get_persona(),
+            standing_notes=_standing_notes(state.store),
+            traits=state.store.get_traits(),
+            mood=state.store.get_mood(),
+            memory_notes=[
+                n.note for n in state.personalities.memory_candidates(10)
+            ],
+            look_summary=state.evolution.look_context(),
+            language=state.language.autonomous(),
+        )
+        with llm_purpose("greet"):
+            _, raw = await asyncio.wait_for(
+                state.local_pool.chat(
+                    [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": instruction},
+                    ],
+                    max_tokens=120,
+                ),
+                _GREETING_WRITE_TIMEOUT_S,
+            )
+        text = to_plain_speech(raw).strip()
+    except Exception:
+        logger.warning("model-written greeting failed", exc_info=True)
+        return None
+    return text if text and len(text) <= _MAX_GREETING_CHARS else None
+
+
+async def _write_return_greeting(state: AppState, fallback: str) -> str:
+    """The greeting for the user coming back: written by the character, told the time of day
+    and what it said the last few times so it does not repeat itself; `fallback` (the fixed
+    line) if the model cannot."""
+    hour = time.localtime().tm_hour
+    part = "morning" if hour < 12 else "afternoon" if hour < 18 else "evening"
+    earlier = _recent_greetings(state)
+    instruction = (
+        f"(The user has just come back to the computer. It is the {part}. Greet them in one "
+        "short sentence, in character, in your own words.)"
+    )
+    if earlier:
+        instruction += (
+            " Do not repeat, or closely echo, anything you said on earlier returns: "
+            + " | ".join(f'"{g}"' for g in earlier)
+        )
+    return await _model_greeting(state, instruction) or fallback
+
+
+async def _greet_personality(state: AppState, profile) -> None:
+    """The first words of a freshly loaded personality, in its own voice: written by the model
+    with the prompt of the new character (built after the load committed, so the new traits,
+    name and notes apply), or a plain line if the model is not available."""
+    language = state.language.autonomous()
+    greeting = await _model_greeting(
+        state,
+        "(You have just been loaded as this character. Greet the user in one short sentence, in character.)",
+    )
+    if greeting is None:
+        greeting = message(
+            language, "personality.loaded", name=state.store.get_identity_name()
+        )
+    await _deliver_greeting(state, greeting)

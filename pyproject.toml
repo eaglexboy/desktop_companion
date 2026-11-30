@@ -1,6 +1,6 @@
 [project]
 name = "deskmate-brain"
-version = "1.7.0"
+version = "1.8.0"
 description = "Local brain daemon for the deskmate desktop companion agent"
 requires-python = ">=3.11"
 dependencies = [
@@ -12,6 +12,8 @@ dependencies = [
     "httpx>=0.27",
     "jeepney>=0.8",
     "faster-whisper>=1.0",
+    # faster-whisper 1.2.1 cannot decode files with PyAV 19 (it passes the removed `metadata_errors`).
+    "av>=11,<19",
     "soundfile>=0.12",
     "numpy>=1.26",
     "pyyaml>=6.0",

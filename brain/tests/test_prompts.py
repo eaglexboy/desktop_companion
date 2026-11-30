@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from brain.personality.prompts import (
     build_system_prompt,
+    default_persona,
     describe_mood,
     describe_traits,
     rank_memory_notes,
@@ -117,3 +118,38 @@ def test_build_system_prompt_includes_memory_notes():
     )
     assert "likes dark mode" in prompt
     assert "uses Rust" in prompt
+
+
+def test_build_system_prompt_carries_the_persona_and_omits_it_when_blank():
+    persona = "You are a French butler. Say “Oui, Monsieur” now and then."
+    with_persona = build_system_prompt(
+        agent_name="Jeeves",
+        traits={},
+        mood={},
+        memory_notes=[],
+        persona=f"  {persona}\n",
+    )
+    assert persona in with_persona and "Your name is Jeeves." in with_persona
+    assert "desktop companion" not in with_persona
+    blank = build_system_prompt(
+        agent_name="Jeeves", traits={}, mood={}, memory_notes=[], persona="   "
+    )
+    assert (
+        default_persona("Jeeves") in blank
+        and "You are Jeeves, a desktop" in blank
+    )
+    assert "Follow that description" not in blank
+
+
+def test_standing_notes_are_always_in_the_prompt():
+    prompt = build_system_prompt(
+        agent_name="Deskmate",
+        traits={},
+        mood={},
+        memory_notes=[],
+        standing_notes=["call me Sam", "metric units"],
+    )
+    assert "always remember" in prompt and "call me Sam; metric units" in prompt
+    assert "Standing preferences" not in build_system_prompt(
+        agent_name="Deskmate", traits={}, mood={}, memory_notes=[]
+    )

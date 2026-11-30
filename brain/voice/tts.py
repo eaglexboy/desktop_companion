@@ -11,7 +11,8 @@ from __future__ import annotations
 import logging
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,63 @@ from brain.language import DEFAULT_LANGUAGE, languages_match, primary_language
 logger = logging.getLogger("deskmate.voice.tts")
 
 _FAILURE_COOLDOWN_S = 60.0
+LOCAL_ENGINE = "local"  # Piper, the last-resort tier
+
+
+@dataclass(frozen=True)
+class VoiceOverride:
+    """A voice that replaces the configured one while a personality is active
+    (docs/ADR_PERSONALITY_PROFILES.md 2.6): the reference sample and the engine params, applied
+    at request time so no restart is needed and `config.toml` is never written.
+    """
+
+    sample: Path | None = None
+    sample_text: str = ""
+    params: dict[str, Any] = field(
+        default_factory=dict
+    )  # for every engine: only a seed is used
+    # The engine these `params` are the own settings of. The pool sets it on the copy it hands to
+    # each backend (see `_for_engine`); a backend that sees it sends all of `params`, not only a seed.
+    engine: str | None = None
+    # With no `sample`, speak with no reference clip at all, not even the one in `config.toml`: the
+    # engine's own voice (and a seed, where it takes one). Ignored when `sample` is set.
+    no_reference: bool = False
+    # The preference order of the remote engines (their names in `[voice.tts.remote.<name>]`); an
+    # engine not listed follows the listed ones in its configured order. Empty keeps the configured
+    # order. Piper is always the last resort.
+    order: tuple[str, ...] = ()
+    # Each engine's own settings (a preset voice, a seed...): settings belong to the engine they were
+    # chosen for, so another engine, or another language's engine, never receives them.
+    engine_params: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+# A voice for one call chain only, so a preview can use a draft voice without touching the
+# live override (which other tasks are speaking with at the same moment).
+_CALL_OVERRIDE: ContextVar[VoiceOverride | None] = ContextVar(
+    "tts_call_override", default=None
+)
+
+
+def effective_override(live: VoiceOverride | None) -> VoiceOverride | None:
+    """The voice for this request: the call's own (a preview) over the live one."""
+    return _CALL_OVERRIDE.get() or live
+
+
+def _for_engine(
+    name: str, override: VoiceOverride | None
+) -> VoiceOverride | None:
+    """What one engine is told about a personality's voice: the sample, and its own settings when
+    the personality has some for it (`engine` is set then, which is how a backend knows to send all
+    of them). An engine with none gets only the shared `params`, of which just a seed is used.
+    """
+    if override is None:
+        return None
+    own = override.engine_params.get(name)
+    if own is not None:
+        return replace(
+            override, engine=name, params=dict(own), engine_params={}, order=()
+        )
+    return replace(override, engine=None, engine_params={}, order=())
 
 
 class TTSBackend(ABC):
@@ -39,6 +97,10 @@ class TTSBackend(ABC):
         language: str | None = None,
     ) -> None:
         """Write synthesized speech for `text` to `out_wav_path`. Raises on failure."""
+
+    def set_voice_override(self, override: VoiceOverride | None) -> None:
+        """Engines that can take a reference voice use it; the rest ignore it and keep
+        speaking with their configured voice (the fallback voice)."""
 
     async def health_check(self) -> bool:
         return True
@@ -120,6 +182,7 @@ class TTSPool:
         self._home_language = home_language
         self._warned_accent = False
         self._cooldown_s = cooldown_s
+        self._override: VoiceOverride | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -222,6 +285,21 @@ class TTSPool:
             )
         raise SpeechUnavailable(f"no speech engine for {language!r}")
 
+    def set_voice_override(self, override: VoiceOverride | None) -> None:
+        """Point every remote engine at a personality's voice, or (None) back at its own."""
+        self._override = override
+        for entry in self._remote:
+            entry.backend.set_voice_override(_for_engine(entry.name, override))
+
+    @property
+    def can_clone(self) -> bool:
+        """Whether any remote engine takes a reference voice."""
+        return any(e.capabilities.cloning for e in self._remote)
+
+    @property
+    def voice_override(self) -> VoiceOverride | None:
+        return self._override
+
     async def synthesize(
         self,
         text: str,
@@ -259,6 +337,12 @@ class TTSPool:
             candidates.sort(key=lambda e: plan.entries.index(e.name))
         use_local = plan.local if plan else True
         available = [e for e in candidates if e.is_cooled_down(now)]
+        # A personality's engine order comes first; engines it does not list follow in their
+        # configured order (the sort is stable).
+        order = (effective_override(self._override) or VoiceOverride()).order
+        if order:
+            rank = {name: i for i, name in enumerate(order)}
+            available.sort(key=lambda e: rank.get(e.name, len(rank)))
         if candidates and not available:
             # Every remote recently failed and is sitting out its cooldown, so
             # this request goes straight to Piper -- say so, or the voice just
@@ -269,7 +353,15 @@ class TTSPool:
                 [e.name for e in candidates],
                 remaining,
             )
+        call_voice = (
+            _CALL_OVERRIDE.get()
+        )  # a preview's draft voice, if this is one
         for entry in available:
+            call_token = (
+                _CALL_OVERRIDE.set(_for_engine(entry.name, call_voice))
+                if call_voice is not None
+                else None
+            )
             try:
                 entry_params = {
                     **(params or {}),
@@ -296,6 +388,9 @@ class TTSPool:
                     exc,
                     self._cooldown_s,
                 )
+            finally:
+                if call_token is not None:
+                    _CALL_OVERRIDE.reset(call_token)
 
         if self._local is not None and use_local:
             try:
@@ -316,6 +411,83 @@ class TTSPool:
         raise RuntimeError(
             f"All TTS backends failed: {last_error}"
         ) from last_error
+
+    def engines(self) -> list[dict[str, Any]]:
+        """The engines a voice can be pinned to, in the order they are tried, Piper last."""
+        out: list[dict[str, Any]] = [
+            {
+                "name": e.name,
+                "kind": "remote",
+                "cloning": e.capabilities.cloning,
+                "languages": list(e.capabilities.languages),
+                "cooling_down": not e.is_cooled_down(time.monotonic()),
+                # Whether the engine can describe its own settings (`describe`).
+                "settings": bool(getattr(e.backend, "can_describe", False)),
+            }
+            for e in self._remote
+        ]
+        if self._local is not None:
+            out.append(
+                {
+                    "name": LOCAL_ENGINE,
+                    "kind": "local",
+                    "cloning": False,
+                    "languages": list(self._local_caps.languages),
+                    "cooling_down": False,
+                    "settings": False,
+                }
+            )
+        return out
+
+    async def preview(
+        self,
+        text: str,
+        out_wav_path: Path,
+        *,
+        override: VoiceOverride,
+        engine: str | None = None,
+        language: str | None = None,
+    ) -> str:
+        """Speak `text` once with a draft voice, without changing the live one and without
+        starting or ending any cooldown. A named engine is the only one asked (a failure is
+        reported, not hidden by a fallback, because the point is to hear that engine); with none
+        the normal routing applies. Returns the engine that produced it."""
+        token = _CALL_OVERRIDE.set(override)
+        try:
+            if not engine:
+                return await self.synthesize(
+                    text, out_wav_path, language=language
+                )
+            if engine == LOCAL_ENGINE:
+                if self._local is None:
+                    raise RuntimeError("Piper is not set up")
+                local_kwargs: dict[str, Any] = (
+                    {"language": language} if language else {}
+                )
+                await self._local.synthesize(text, out_wav_path, **local_kwargs)
+                return LOCAL_ENGINE
+            entry = next((e for e in self._remote if e.name == engine), None)
+            if entry is None:
+                raise RuntimeError(
+                    f"there is no speech engine called {engine!r}"
+                )
+            params: dict[str, Any] | None = None
+            if language and entry.capabilities.selection == "per_request":
+                params = {"language": primary_language(language)}
+            _CALL_OVERRIDE.set(_for_engine(entry.name, override))
+            await entry.backend.synthesize(text, out_wav_path, params=params)
+            return entry.name
+        finally:
+            _CALL_OVERRIDE.reset(token)
+
+    async def describe(self, name: str) -> dict[str, Any] | None:
+        """The settings an engine says it accepts, or None when it cannot say (an unknown name, or
+        an engine type with no discovery). Raises when the engine is asked and does not answer.
+        """
+        entry = next((e for e in self._remote if e.name == name), None)
+        if entry is None or not getattr(entry.backend, "can_describe", False):
+            return None
+        return await entry.backend.describe()  # type: ignore[attr-defined,no-any-return]
 
     async def warm_up(self, scratch_wav_path: Path) -> None:
         """Sends each remote a throwaway one-word request so an engine that went

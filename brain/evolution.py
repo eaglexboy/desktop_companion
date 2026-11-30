@@ -288,6 +288,28 @@ _LOCKED_REPLY = (
 )
 
 
+_ACCESSORIES_REPLY = (
+    "I can add or remove accessories, but I'm keeping my body and clothes. Tell me I can change "
+    "my look if you want more than that."
+)
+_KEPT_REPLY = (
+    "I'm keeping this look for now. Tell me I can change my look and I will."
+)
+
+# Per-personality look policy (agent_state "look_policy"; absent means "auto").
+LOOK_AUTO, LOOK_LOCKED, LOOK_UNLOCKED, LOOK_ACCESSORIES = (
+    "auto",
+    "locked",
+    "unlocked",
+    "accessories",
+)
+_ACCESSORIES_ONLY_NOTE = (
+    "\nThis character may only add or remove accessories. Do not change the body, outfit, "
+    'footwear, colours, surface or proportions: propose only an "accessories" change.'
+)
+_POLICY_KEY = "look_policy"
+
+
 def _wants_unlock(request: str) -> bool:
     lowered = (request or "").lower().replace("'", "").replace("’", "")
     return any(phrase.replace("'", "") in lowered for phrase in _UNLOCK_PHRASES)
@@ -521,8 +543,24 @@ class AvatarEvolution:
 
     # --- the look lock ------------------------------------------------------
 
+    def look_policy(self) -> str:
+        """This personality's rule for look changes: "auto" (an imported model is kept, a
+        generated look may change), "locked" (never changes) or "unlocked" (may always change).
+        """
+        value = self._store.get_agent_state(_POLICY_KEY)
+        return (
+            value
+            if value in (LOOK_LOCKED, LOOK_UNLOCKED, LOOK_ACCESSORIES)
+            else LOOK_AUTO
+        )
+
     def look_locked(self) -> bool:
-        """True while the current look is an imported model the user has not freed."""
+        """True while the companion must not change its look: the personality says so, or
+        (on "auto") the current look is an imported model the user has not freed.
+        """
+        policy = self.look_policy()
+        if policy != LOOK_AUTO:
+            return policy == LOOK_LOCKED
         base = self.current_look_spec().base_template
         return (
             base.startswith(_CUSTOM_PREFIX)
@@ -545,6 +583,9 @@ class AvatarEvolution:
         companion may change its look again."""
         if not self.look_locked():
             return "My look isn't locked, I can change it whenever you ask."
+        if self.look_policy() == LOOK_LOCKED:
+            # The user's own word frees a look the personality was set to keep.
+            self._store.set_agent_state(_POLICY_KEY, None)
         self._store.set_agent_state(
             "look_unlocked_for", self.current_look_spec().base_template
         )
@@ -634,6 +675,9 @@ class AvatarEvolution:
                 *available_custom_templates(self._settings.deploy_dir),
             ],
         )
+        accessories_only = self.look_policy() == LOOK_ACCESSORIES
+        if accessories_only:
+            trigger_context += _ACCESSORIES_ONLY_NOTE
         prompt = _DELTA_SYNTHESIS_PROMPT.format(
             current_look_json=current.model_dump_json(),
             template_ids=", ".join(
@@ -665,6 +709,14 @@ class AvatarEvolution:
                 unmet = delta.pop("unmet", None)
                 if not allow_base_template_change:
                     delta.pop("base_template", None)
+                if accessories_only:
+                    # Whatever the designer proposed, only its accessories are taken.
+                    changed = delta.get("accessories")
+                    delta = (
+                        {"accessories": changed}
+                        if isinstance(changed, dict)
+                        else {}
+                    )
                 if budget_block:
                     delta = cap_delta_budget(delta, _MAX_AUTONOMOUS_LEAVES)
                 merged = merge_delta(current, delta)
@@ -786,13 +838,21 @@ class AvatarEvolution:
                 )
             )
             return "Rebuilding my look. Give me a minute."
+        if self.look_policy() == LOOK_ACCESSORIES and _wants_unlock(request):
+            self._store.set_agent_state(_POLICY_KEY, None)
+            self._store.add_memory_note(
+                "The user said I may change my look again."
+            )
+            return "Okay, I'm free to change my look again."
         # (the companion's own request for the change, "sci fi soldier", has no "change" in it)
         named = _named_model(
             request,
             available_custom_templates(self._settings.deploy_dir),
             needs_switch_word=False,
         )
-        if named is not None:
+        if named is not None and self.look_policy() == LOOK_ACCESSORIES:
+            return _ACCESSORIES_REPLY
+        if named is not None and self.look_policy() != LOOK_LOCKED:
             # A named installed model is a direct request, not a redesign: it is made even
             # while an imported look is kept.
             current = self.current_look_spec()
@@ -818,6 +878,8 @@ class AvatarEvolution:
         if self.look_locked():
             if _wants_unlock(request):
                 return await self.unlock_appearance()
+            if self.look_policy() == LOOK_LOCKED:
+                return _KEPT_REPLY
             if _wants_generated(request):
                 return await self._back_to_generated()
             return _LOCKED_REPLY
@@ -937,6 +999,49 @@ class AvatarEvolution:
         publicly since the REST layer has no business reaching into
         `_background_tasks` itself."""
         self._schedule_background(self.generate_from_full_spec(look_spec))
+
+    async def apply_look(
+        self, look_spec: LookSpec, *, source: str = "personality"
+    ) -> bool:
+        """Make `look_spec` the current look (a personality load, ADR_PERSONALITY_PROFILES 2.4
+        step 3). A kept `.glb` that was built from the same spec is a pointer rewrite; anything
+        else is built and published as a new version. True when the look is now current.
+        Never raises: the caller decides what a failure means."""
+        current = self.current_look_spec()
+        if current == look_spec:
+            return True
+        manifest = load_manifest(self._settings.deploy_dir)
+        for entry in reversed(manifest.versions if manifest else []):
+            if (
+                manifest is not None
+                and entry.status == "ok"
+                and (self._settings.current_dir / entry.glb_filename).is_file()
+                and LookSpec.model_validate(entry.look_spec) == look_spec
+            ):
+                save_manifest(
+                    self._settings.deploy_dir,
+                    revert_to_version(manifest, entry.version),
+                )
+                self._refresh_lock()
+                self._stamp_redesign_metadata(current, look_spec)
+                await self._progress("done", source, version=entry.version)
+                return True
+        await self._progress(
+            "building", source, summary=look_summary(look_spec)
+        )
+        try:
+            result = await compile_and_publish(
+                self._settings, look_spec, is_user_present=lambda: True
+            )
+        except Exception as exc:
+            logger.exception("apply_look: compile_and_publish failed")
+            await self._progress("failed", source, error=str(exc)[:200])
+            return False
+        await self._finish(result, source)
+        if result.outcome != "published":
+            return False
+        self._stamp_redesign_metadata(current, look_spec)
+        return True
 
     # --- Trigger A: revert --------------------------------------------------
 

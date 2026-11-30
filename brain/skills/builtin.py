@@ -1,12 +1,15 @@
 """The skills that ship with the companion. Each wraps something the brain
-already does; none can reach beyond that (no shell, no files)."""
+already does; none can reach beyond that (no shell, and no files except an
+audio file to transcribe and the transcript saved beside it)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from brain.language import language_name
+from brain.personality import pins
 from brain.skills.registry import Param, Skill, SkillRegistry
+from brain.skills.transcribe import resolve_audio
 
 GESTURES = (
     "greet",
@@ -53,8 +56,13 @@ async def _gesture(args: dict[str, Any], state: Any) -> str:
 
 
 async def _remember(args: dict[str, Any], state: Any) -> str:
-    state.store.add_memory_note(args["note"])
-    return "saved"
+    # A note that changes a standing preference rewrites it instead of piling up beside it.
+    return await pins.remember(
+        state.store,
+        state.local_pool,
+        args["note"],
+        always=args.get("always") == "yes",
+    )
 
 
 async def _change_look(args: dict[str, Any], state: Any) -> str:
@@ -97,6 +105,46 @@ async def _get_language(_args: dict[str, Any], state: Any) -> str:
     )
 
 
+async def _load_personality(args: dict[str, Any], state: Any) -> str:
+    _, text = state.personalities.start_load(str(args["name"]))
+    return text
+
+
+async def _list_personalities(_args: dict[str, Any], state: Any) -> str:
+    return state.personalities.describe_for_chat()
+
+
+async def _save_personality(_args: dict[str, Any], state: Any) -> str:
+    import asyncio
+
+    if state.personalities.active_id is None:
+        return "I'm not a saved personality yet; ask me to create one first."
+    ok = await asyncio.to_thread(state.personalities.snapshot, "tool")
+    return "saved" if ok else "I couldn't save myself just now"
+
+
+async def _create_personality(args: dict[str, Any], state: Any) -> str:
+    import asyncio
+
+    from brain.personality.profiles import ProfileError
+
+    try:
+        profile = await asyncio.to_thread(
+            state.personalities.create_from_current, str(args["name"])
+        )
+    except ProfileError as exc:
+        return str(exc)
+    return f"saved myself as the personality {profile.display_name}"
+
+
+async def _transcribe_audio(args: dict[str, Any], state: Any) -> str:
+    name = args["path"]
+    audio = resolve_audio(name)
+    # Runs after this reply; a file that was not found is reported there too.
+    state.after_reply.append(("transcribe", name, audio))
+    return f"queued {audio.name}" if audio else f"no audio file {name!r}"
+
+
 def register_builtin(registry: SkillRegistry) -> None:
     registry.register(
         Skill(
@@ -109,9 +157,19 @@ def register_builtin(registry: SkillRegistry) -> None:
     registry.register(
         Skill(
             "remember",
-            "keep a short note about the user for later conversations",
+            "keep a short note about the user for later conversations. If the user says to ALWAYS "
+            "remember something (a standing preference), set always to yes; if they change a "
+            "preference you were told to always remember, call this again with the new fact",
             _remember,
-            (Param("note", "one short fact worth remembering"),),
+            (
+                Param("note", "one short fact worth remembering"),
+                Param(
+                    "always",
+                    "yes if the user asked you to always remember it",
+                    enum=("yes", "no"),
+                    required=False,
+                ),
+            ),
         )
     )
     registry.register(
@@ -167,5 +225,46 @@ def register_builtin(registry: SkillRegistry) -> None:
             "stop talking in a fixed language and follow whichever language the user writes in "
             "again; use when they ask you to go back to automatic or to detect their language",
             _auto_language,
+        )
+    )
+    registry.register(
+        Skill(
+            "load_personality",
+            "become a saved personality (its look, character, memories and voice); use only when "
+            "the user asks to load or switch to one by name. Takes a short while",
+            _load_personality,
+            (Param("name", "the personality's name"),),
+        )
+    )
+    registry.register(
+        Skill(
+            "list_personalities",
+            "say which personalities are saved and which one you are",
+            _list_personalities,
+        )
+    )
+    registry.register(
+        Skill(
+            "save_personality",
+            "save what you have become into the personality you are now",
+            _save_personality,
+        )
+    )
+    registry.register(
+        Skill(
+            "create_personality",
+            "save yourself as a new personality under a name, when the user asks you to",
+            _create_personality,
+            (Param("name", "the name to save it under"),),
+        )
+    )
+    registry.register(
+        Skill(
+            "transcribe_audio",
+            "write down what is said in an audio file on this computer; use when the user asks for "
+            "a transcript and gives the file's path. The result follows after your reply, so do not "
+            "guess what the audio says",
+            _transcribe_audio,
+            (Param("path", "the file's full path, copied exactly"),),
         )
     )

@@ -10,6 +10,7 @@ The system is designed to be reusable, modular, and **OS/desktop-environment agn
 * [Architecture](#architecture)
 * [Requirements](#requirements)
 * [Repository layout (target)](#repository-layout-target)
+* [First start](#first-start)
 * [Documentation](#documentation)
 * [License](#license)
 * [Versions](#versions)
@@ -23,6 +24,7 @@ The system is designed to be reusable, modular, and **OS/desktop-environment agn
 * **Lip-syncs and gestures in real time.** Speech audio is analyzed into a viseme timeline and played back against the local audio clock, driving facial morph targets and body gestures with no network jitter.
 * **Has a procedurally generated body.** A headless Blender pipeline compiles a declarative `LookSpec` into a fully rigged, animated `.glb` 3D character — base idles, mood idles, talking gestures, and movement/thinking loops included.
 * **Develops a personality.** A reflection loop maintains traits, mood, and long-term memories in local SQLite state, decaying moods and proposing small, gated changes over time.
+* **Can be many characters.** Out of the box there is one companion with a default character. In the Admin app's **Personalities** page you can save it, or make others (a French butler, a mascot), each with its own description of who it is, look, voice, memories and rules for changing its look, and switch between them. Nothing needs creating first; see [First start](#first-start).
 * **Is configuration-driven.** All runtime behavior — LLM endpoints and routing, voice backends, presence margins, shortcuts, personality traits — lives in a single hot-reloaded `config.toml`.
 * **Is platform-agnostic by contract.** The Brain daemon talks to presentation clients over a local WebSocket protocol and to desktop environments over an abstracted telemetry bridge. Any renderer that can consume the protocol (glTF 2.0 assets, named morph targets, audio, WebSockets) or any desktop environment that can emit window/monitor geometry can serve as a frontend or sensing backend — without changes to the core daemon.
 
@@ -95,6 +97,14 @@ deskmate/
 
 See [`docs/SPEC_OVERVIEW.md`](docs/SPEC_OVERVIEW.md) for the full target layout, dependency manifest, configuration schema, and system verification strategy.
 
+## First start
+
+A new instance needs no setup beyond `config.toml` (see `config.example.toml`) before the companion works:
+
+* **The default character.** With no personalities saved, the companion is "Deskmate" (`[personality] identity_name`) with a built-in character text, "a desktop companion that lives on the user's screen", plus the traits and mood the reflection loop develops. No profile file is created or required.
+* **Personalities are optional and start empty.** Nothing ships in `<deploy_dir>/personalities/`. Open the Admin app's **Personalities** page to **save the companion as** a personality (to keep a copy of the current character before trying others) or **add an empty one**, then edit its description, voice, memory mode and look rules there. See [`docs/ADR_PERSONALITY_PROFILES.md`](docs/ADR_PERSONALITY_PROFILES.md).
+* **Things to know early.** Notes you want kept always can be pinned (say "always remember ..." to the companion, or `python -m brain.personality.pins list|pin`); the pinned ones most relevant to a message go into each reply. A personality with a voice sample speaks with it; without one it uses the speech engine's own voice and never falls back to the configured clip. Speech engines can be put in an order of preference per personality.
+
 ## Documentation
 
 * [`docs/SPEC_OVERVIEW.md`](docs/SPEC_OVERVIEW.md) — project summary, architecture, repository layout, dependencies, and verification strategy.
@@ -107,6 +117,7 @@ See [`docs/SPEC_OVERVIEW.md`](docs/SPEC_OVERVIEW.md) for the full target layout,
 * [`docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md`](docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md) — skills and sub-agent orchestration roadmap (adopts the open Agent Skills standard).
 * [`docs/ADR_MCP_INTEGRATION.md`](docs/ADR_MCP_INTEGRATION.md) — Model Context Protocol client, deferred to V2+.
 * [`docs/ADR_GENERATED_BODIES.md`](docs/ADR_GENERATED_BODIES.md) — model-written Blender body scripts (sandboxed), deferred to V2+.
+* [`docs/ADR_PERSONALITY_PROFILES.md`](docs/ADR_PERSONALITY_PROFILES.md) — saved characters: description, look and look lock, voice and speech-engine order, memory, and the Admin app's Personalities page.
 * [`docs/ADR_IMPORTED_LOOK_LOCK.md`](docs/ADR_IMPORTED_LOOK_LOCK.md) — the companion keeps an imported model until the user frees it.
 * [`docs/ADR_LOOK_HISTORY.md`](docs/ADR_LOOK_HISTORY.md) — per-version look thumbnails, the status page Looks tab, and rollback by version number.
 * [`docs/ADR_BUILD_YOUR_LOOK.md`](docs/ADR_BUILD_YOUR_LOOK.md) — the Admin app's Build page: choose a body, clothes, colours and accessories, see the body move in a live 3D viewer, preview and apply a look.

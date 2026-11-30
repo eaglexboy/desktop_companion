@@ -141,10 +141,13 @@ WRITE_PREFIXES = (
     "/api/model-settings/",
     "/api/language/",
     "/api/config/",
+    "/api/personalities",
 )
 # A cross-origin page cannot set this header without a CORS preflight, which this app never answers.
 WRITE_HEADER = "x-deskmate-admin"
 MAX_WRITE_BODY = 16_384
+MAX_VOICE_BODY = 12_000_000  # a base64 voice sample of up to 8 MB (brain/personality/profiles.py)
+MAX_IMPORT_BODY = 150_000_000  # a base64 personality file with its model files (personality/package.py)
 MAX_SETTINGS_BODY = 65_536  # a model's settings file may be this large (blender/model_config.MAX_BYTES)
 _PREVIEW_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -175,11 +178,16 @@ async def _write_guard(request: Request) -> None:
             "application/json"
         ):
             raise HTTPException(415, "JSON only")
-        limit = (
-            MAX_SETTINGS_BODY
-            if request.url.path.startswith("/api/model-settings/")
-            else MAX_WRITE_BODY
-        )
+        if request.url.path.startswith("/api/personalities/import"):
+            limit = MAX_IMPORT_BODY
+        elif request.url.path.startswith(
+            "/api/personalities/"
+        ) and request.url.path.endswith("/voice"):
+            limit = MAX_VOICE_BODY
+        elif request.url.path.startswith("/api/model-settings/"):
+            limit = MAX_SETTINGS_BODY
+        else:
+            limit = MAX_WRITE_BODY
         if int(request.headers.get("content-length") or 0) > limit:
             raise HTTPException(413, "too large")
 
@@ -340,12 +348,17 @@ def _db_rows(settings: Settings) -> dict:
                         "SELECT id, ts, role, text, provider, escalated FROM interactions ORDER BY id DESC LIMIT 40"
                     )
             out["interactions"] = [dict(r) for r in rows][::-1]
-            out["memories"] = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT ts, note FROM memories ORDER BY id DESC LIMIT 12"
+            try:
+                memories = conn.execute(
+                    "SELECT ts, note, pinned FROM memories ORDER BY id DESC LIMIT 12"
                 )
-            ]
+            except (
+                sqlite3.OperationalError
+            ):  # a database from before notes could be pinned
+                memories = conn.execute(
+                    "SELECT ts, note, 0 AS pinned FROM memories ORDER BY id DESC LIMIT 12"
+                )
+            out["memories"] = [dict(r) for r in memories]
             out["agent_state"] = {
                 r["key"]: r["value"]
                 for r in conn.execute("SELECT key, value FROM agent_state")
@@ -637,8 +650,7 @@ def _look_locked(settings: Settings, base_template: str) -> bool:
     """The companion keeps an imported model until the user frees it (see
     brain/evolution.py): locked while the current base is a custom model other
     than the one `agent_state.look_unlocked_for` names. Read-only."""
-    if not base_template.startswith("custom:"):
-        return False
+    custom = base_template.startswith("custom:")
     try:
         conn = sqlite3.connect(
             f"file:{settings.personality_db_path}?mode=ro",
@@ -646,14 +658,21 @@ def _look_locked(settings: Settings, base_template: str) -> bool:
             timeout=1.0,
         )
         try:
-            row = conn.execute(
-                "SELECT value FROM agent_state WHERE key = 'look_unlocked_for'"
-            ).fetchone()
+            state = dict(
+                conn.execute(
+                    "SELECT key, value FROM agent_state WHERE key IN "
+                    "('look_unlocked_for', 'look_policy')"
+                ).fetchall()
+            )
         finally:
             conn.close()
     except sqlite3.Error:
-        return True
-    return not (row and row[0] == base_template)
+        return custom
+    # The personality's own rule comes first ("locked" / "unlocked"); otherwise an imported
+    # model is kept until the user frees that model.
+    if state.get("look_policy") in ("locked", "unlocked"):
+        return state["look_policy"] == "locked"
+    return custom and state.get("look_unlocked_for") != base_template
 
 
 def _look_summary(spec: dict) -> str:
@@ -707,11 +726,15 @@ def _brain_base(settings: Settings) -> str:
 
 
 async def _brain(
-    method: str, path: str, body: dict | None = None
+    method: str,
+    path: str,
+    body: dict | None = None,
+    *,
+    timeout: float = BUILD_TIMEOUT_S,
 ) -> httpx.Response:
     """One call to the brain, with its failure turned into an error the page can show."""
     try:
-        async with httpx.AsyncClient(timeout=BUILD_TIMEOUT_S) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             return await client.request(
                 method, _brain_base(_settings()) + path, json=body
             )
@@ -965,6 +988,219 @@ async def language_settings_reset() -> JSONResponse:
 async def language_pin(request: Request) -> JSONResponse:
     return _relay(
         await _brain("PUT", "/language/pin", await _json_body(request))
+    )
+
+
+# --- personalities (docs/ADR_PERSONALITY_PROFILES.md) ---------------------------------------------
+# Relays to the brain, which owns the profiles (validates, saves, loads). The page reads the saved
+# picture straight from the deploy directory, like the Looks pictures.
+
+_PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+
+
+def _profile_id(profile_id: str) -> str:
+    if not _PROFILE_ID.match(profile_id):
+        raise HTTPException(404, "no such personality")
+    return profile_id
+
+
+@app.get("/api/personalities")
+async def personalities_list() -> JSONResponse:
+    return _relay(await _brain("GET", "/personalities"))
+
+
+@app.get("/api/personalities/engines")
+async def personalities_engines() -> JSONResponse:
+    return _relay(await _brain("GET", "/personalities/engines"))
+
+
+_ENGINE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+@app.get("/api/personalities/engines/{name}/settings")
+async def personalities_engine_settings(name: str) -> JSONResponse:
+    """What one engine says it accepts, for the Voice section's controls."""
+    if not _ENGINE_NAME.match(name):
+        raise HTTPException(404, "no such engine")
+    return _relay(
+        await _brain("GET", f"/personalities/engines/{name}/settings")
+    )
+
+
+VOICE_PREVIEW_TIMEOUT_S = 90.0  # a CPU engine can take a while for one sentence
+
+
+@app.post(
+    "/api/personalities/voice/preview", dependencies=[Depends(_write_guard)]
+)
+async def personalities_voice_preview(request: Request) -> Response:
+    """Speak a line with the draft voice; the audio comes back for the page to play. It only
+    asks the brain to synthesize: nothing is saved."""
+    body = await _json_body(request)
+    _profile_id(str(body.get("id", "")))
+    response = await _brain(
+        "POST",
+        "/personalities/voice/preview",
+        body,
+        timeout=VOICE_PREVIEW_TIMEOUT_S,
+    )
+    if response.status_code != 200:
+        return _relay(response)
+    return Response(
+        response.content,
+        media_type="audio/wav",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Voice-Engine": response.headers.get("X-Voice-Engine", ""),
+        },
+    )
+
+
+@app.get("/api/personalities/{profile_id}/picture.png")
+async def personality_picture(profile_id: str):
+    path = (
+        _settings().deploy_dir
+        / "personalities"
+        / _profile_id(profile_id)
+        / "thumbnail.png"
+    )
+    if not path.is_file():
+        raise HTTPException(404, "no picture")
+    return FileResponse(path, media_type="image/png", headers=NO_CACHE)
+
+
+@app.post(
+    "/api/personalities/{profile_id}/animations",
+    dependencies=[Depends(_write_guard)],
+)
+async def personality_animations(profile_id: str) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "POST", f"/personalities/{_profile_id(profile_id)}/animations"
+        )
+    )
+
+
+@app.get("/api/personalities/{profile_id}/voice.wav")
+async def personality_voice_sample(profile_id: str):
+    """The saved reference voice, for the page to play."""
+    path = (
+        _settings().deploy_dir
+        / "personalities"
+        / _profile_id(profile_id)
+        / "voice"
+        / "reference.wav"
+    )
+    if not path.is_file():
+        raise HTTPException(404, "no voice sample")
+    return FileResponse(path, media_type="audio/wav", headers=NO_CACHE)
+
+
+@app.get("/api/personalities/{profile_id}/export")
+async def personality_export(profile_id: str) -> Response:
+    """A personality as a file to keep or share: the brain builds it, this hands it over."""
+    response = await _brain(
+        "GET", f"/personalities/{_profile_id(profile_id)}/export"
+    )
+    if response.status_code != 200:
+        return _relay(response)
+    return Response(
+        response.content,
+        media_type="application/zip",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": response.headers.get(
+                "Content-Disposition", 'attachment; filename="personality.zip"'
+            ),
+        },
+    )
+
+
+@app.post(
+    "/api/personalities/import/inspect", dependencies=[Depends(_write_guard)]
+)
+async def personalities_import_inspect(request: Request) -> JSONResponse:
+    """What importing a file would make; nothing is written."""
+    return _relay(
+        await _brain(
+            "POST", "/personalities/import/inspect", await _json_body(request)
+        )
+    )
+
+
+@app.post("/api/personalities/import", dependencies=[Depends(_write_guard)])
+async def personalities_import(request: Request) -> JSONResponse:
+    """Clone a personality from a file, with the speech engines the user chose for it."""
+    return _relay(
+        await _brain("POST", "/personalities/import", await _json_body(request))
+    )
+
+
+@app.get("/api/personalities/{profile_id}")
+async def personalities_get(profile_id: str) -> JSONResponse:
+    return _relay(
+        await _brain("GET", f"/personalities/{_profile_id(profile_id)}")
+    )
+
+
+@app.post("/api/personalities", dependencies=[Depends(_write_guard)])
+async def personalities_create(request: Request) -> JSONResponse:
+    return _relay(
+        await _brain("POST", "/personalities", await _json_body(request))
+    )
+
+
+@app.post("/api/personalities/save", dependencies=[Depends(_write_guard)])
+async def personalities_save_active() -> JSONResponse:
+    return _relay(await _brain("POST", "/personalities/save"))
+
+
+@app.put(
+    "/api/personalities/{profile_id}", dependencies=[Depends(_write_guard)]
+)
+async def personalities_update(
+    profile_id: str, request: Request
+) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "PUT",
+            f"/personalities/{_profile_id(profile_id)}",
+            await _json_body(request),
+        )
+    )
+
+
+@app.put(
+    "/api/personalities/{profile_id}/voice",
+    dependencies=[Depends(_write_guard)],
+)
+async def personalities_voice(
+    profile_id: str, request: Request
+) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "PUT",
+            f"/personalities/{_profile_id(profile_id)}/voice",
+            await _json_body(request),
+        )
+    )
+
+
+@app.post(
+    "/api/personalities/{profile_id}/load", dependencies=[Depends(_write_guard)]
+)
+async def personalities_load(profile_id: str) -> JSONResponse:
+    return _relay(
+        await _brain("POST", f"/personalities/{_profile_id(profile_id)}/load")
+    )
+
+
+@app.delete(
+    "/api/personalities/{profile_id}", dependencies=[Depends(_write_guard)]
+)
+async def personalities_delete(profile_id: str) -> JSONResponse:
+    return _relay(
+        await _brain("DELETE", f"/personalities/{_profile_id(profile_id)}")
     )
 
 

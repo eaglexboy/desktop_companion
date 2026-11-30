@@ -310,7 +310,8 @@ class TTSRemoteEntry(StrictModel):
         capabilities discovery -- set capabilities_endpoint = "").
 
     Voice precedence, per request, limited to what the engine supports:
-    1. `voice_sample` (this entry's reference WAV), 2. a seed (only from this
+    1. `voice_sample` (this entry's reference WAV; its transcript goes along only to an
+    engine whose capabilities list `reference_text`), 2. a seed (only from this
     entry's `seed_voices`), 3. the engine's own default voice. A sample
     therefore suppresses seed selection for this entry.
     brain/voice/tts_remote.py dispatches on this field the same way

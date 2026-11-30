@@ -6,6 +6,7 @@ that API's actual contract.
 from __future__ import annotations
 
 import asyncio
+import mimetypes
 from pathlib import Path
 
 import httpx
@@ -36,7 +37,8 @@ class RemoteSTTBackend(STTBackend):
                 normalize_language(language) or language
             )
         wav_bytes = await asyncio.to_thread(wav_path.read_bytes)
-        files = {"file": (wav_path.name, wav_bytes, "audio/wav")}
+        content_type = mimetypes.guess_type(wav_path.name)[0] or "audio/wav"
+        files = {"file": (wav_path.name, wav_bytes, content_type)}
         response = await self._http.post(
             self._config.endpoint, data=data, files=files
         )

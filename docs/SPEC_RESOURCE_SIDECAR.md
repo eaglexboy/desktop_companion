@@ -65,7 +65,7 @@ The Admin app asks every 30 s by default (`interval_s`). The sidecar keeps **no 
 
 ## The reference sidecar
 
-`status_page/resources_agent.py` with `status_page/resources_collect.py`. Standard library only (Python 3.11+), plus `psutil` on Windows and macOS. It needs three files: `status_page/__init__.py`, `resources_collect.py` and `resources_agent.py`.
+`status_page/resources_agent.py` with `status_page/resources_collect.py`. Standard library only (Python 3.11+), plus `psutil` on Windows and macOS. It needs five files: `status_page/__init__.py`, `resources_collect.py` and `resources_agent.py`, plus `brain/__init__.py` and `brain/constants.py` (the shared size units).
 
 ```
 python -m status_page.resources_agent --config ~/.config/deskmate/resources-agent.toml
@@ -129,7 +129,7 @@ token_sha256 = "9f2c…"
 
 1. Paste the `[client.…]` table into the sidecar's config and restart the sidecar. It holds **only the hash**, so reading its config does not reveal the token.
 2. Give the token itself to that client, once, over a channel you trust. Nothing stores it for you: if it is lost, make a new one.
-3. On the client, keep it in the environment, not in `config.toml`: put `NAME=token` in a file only you can read (`chmod 600`), have the Admin app's service load it (systemd `EnvironmentFile=`, or a Windows service/Task environment variable), and refer to it as `env:NAME` in the config below.
+3. On the client, keep it in the environment, not in `config.toml`: put `NAME=token` in a file only you can read (`chmod 600`), have the services load it (the shipped brain and Admin app units both read `~/.config/deskmate/status.env`, because the brain validates the whole config; elsewhere systemd `EnvironmentFile=`, or a Windows service/Task environment variable), and refer to it as `env:NAME` in the config below.
 
 **Rotate or revoke:** make a new token for the client and replace its table (rotate), or delete its table (revoke); then restart the sidecar. Other clients are unaffected. The sidecar prints `client <name> connected from <address>` the first time each client asks after it starts, so the journal shows which are in use.
 
@@ -160,7 +160,7 @@ Restart the Admin app after changing it. A source that does not answer shows a r
 
 Do this for each machine, the one running the Admin app included.
 
-1. **Copy the three files** (`status_page/__init__.py`, `resources_collect.py`, `resources_agent.py`) to the machine, or use a checkout of the repository. On Windows and macOS, `pip install psutil` (the Admin app's own venv already has what the Admin app needs; the sidecar needs only Python 3.11+).
+1. **Copy the five files** (`status_page/__init__.py`, `resources_collect.py`, `resources_agent.py`, `brain/__init__.py`, `brain/constants.py`) to the machine, or use a checkout of the repository. On Windows and macOS, `pip install psutil` (the Admin app's own venv already has what the Admin app needs; the sidecar needs only Python 3.11+).
 2. **Write its config** from `resources-agent.example.toml`: the host to listen on, one `[process.*]` per thing to follow, `gpu`.
 3. **Make a token** for each status page that will ask (`--new-token`) and paste the tables in.
 4. **Run it and check it** (below), then **keep it running** with the machine's service manager, separate from whatever it watches so it keeps reporting while that is restarted or down:

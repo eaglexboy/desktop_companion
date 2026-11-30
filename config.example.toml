@@ -144,7 +144,8 @@ voice_config_path = "default.onnx.json"
 #     capabilities_endpoint to an empty string). Needs api_key (direct string
 #     or "env:VAR_NAME") since this contract is typically a hosted/cloud API.
 # Voice precedence per request, limited to what the engine supports:
-#   1. voice_sample (reference WAV path; + voice_sample_text for tts_serve)
+#   1. voice_sample (reference WAV path; + voice_sample_text for a tts_serve engine
+#      whose capabilities list reference_text)
 #   2. seed (only from this entry's seed_voices; tts_serve only)
 #   3. the engine's own default voice
 [voice.tts.remote.voxcpm_localairig]
@@ -266,7 +267,8 @@ push_to_talk       = "Meta+Alt+M"         # Microphone capture shortcut
 push_to_talk_mode  = "hold"               # "hold" or "toggle"
 
 [personality]
-identity_name = "Deskmate"
+identity_name = "Deskmate"             # The running companion's name until a personality is loaded. Optional characters
+                                          # are made on the Admin app's Personalities page (docs/ADR_PERSONALITY_PROFILES.md).
 # Trait/mood names are NOT configurable here -- brain/config.py's
 # TRAIT_NAMES/MOOD_NAMES are internal constants, since brain/personality/
 # hand-pairs each exact name with its own prompt phrasing and SQLite seed
@@ -302,6 +304,8 @@ units = ["deskmate-brain", "deskmate-overlay"]      # journalctl --user units sh
 # interval_s = 30              # how often to ask each sidecar
 # retention_days = 14          # how long history is kept
 
+# Put each token in ~/.config/deskmate/status.env (NAME=value, chmod 600). The brain and Admin app
+# services both load that file, so a value is set once for both.
 # One table per sidecar; the name prefixes that machine's series ("workstation/overlay").
 # [status.resources.sources.workstation]
 # url = "http://127.0.0.1:8781"

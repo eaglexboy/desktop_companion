@@ -232,6 +232,7 @@ class LLMClient(ABC):
    * Exposes an open registration method `register_tool(name: str, description: str, parameters: dict, handler: Callable)` in `router.py`, allowing V2 skills to plug in dynamically alongside V1's hardcoded `change_appearance` and `revert_appearance`.
    * Built-in V1 tools: `change_appearance(request: str)`, `revert_appearance(request: str = "")` and `unlock_appearance()`. While the current look is an imported (`custom:`) model, the companion keeps it: `change_appearance` is declined and the autonomous redesign is skipped, until the user says it may change its look (or asks for a generated one); see [ADR_IMPORTED_LOOK_LOCK.md](ADR_IMPORTED_LOOK_LOCK.md). A request that only names an installed model ("change your look to the Mascot model") is not a redesign and is made even while the look is kept: the current look is rebuilt on that model (nothing is asked of the designer). Asking for the model it already wears builds it again (its files may have changed), and "rebuild your look" does the same for any imported look. The name may be a letter off, and a switching word (change, switch, become, model, ...) has to be in the message. A message like that makes the change itself when the model's reply carries no `change_look` action: the user's words, never the model's text, are what is read (`brain/pipeline.py`). The `unlock_look` skill is the same unlock for a model that phrases it as a skill call. With no version in the request it steps back one version; "version N" / "look #N" restores that version (pointer rewrite if its `.glb` is kept, else a rebuild from the stored `look_spec` published as a new version; see [ADR_LOOK_HISTORY.md](ADR_LOOK_HISTORY.md)). The `revert_look` skill takes an optional `version` argument.
    * Models lacking native tool calling are supported via a lightweight intent classifier and keyword pre-filter.
+   * `transcribe_audio(path)` skill: transcribes the audio file at a full path (`~` allowed) with the configured STT backend. A message that asks for a transcript and names such a path runs the skill with that path even if the model omits or mistypes it. It runs after the reply to the request, saves `<file>.transcript.txt` beside the audio (if the folder is writable), and posts the result to the chat; a transcript over 400 characters is announced rather than read out.
 4. **Return Envelope:** Yields `{text, provider, escalated, rationale}`.
 
 ---
@@ -280,7 +281,8 @@ CREATE TABLE IF NOT EXISTS reply_raw (
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
-    note TEXT NOT NULL
+    note TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0  -- 1 = a standing preference, in every prompt, never pruned
 );
 
 CREATE TABLE IF NOT EXISTS agent_state (
@@ -303,6 +305,7 @@ While the `agent_state` table uses a generic key-value schema (which requires ze
 * **Reflection Loop (`reflect.py`):** Runs every `reflection_interval_s`. Analyzes new interactions, proposes $\le 5$ memory notes, and computes bounded deltas:
   * Maximum trait delta: $\pm 5$ per cycle.
   * Maximum mood delta: $\pm 20$ per cycle.
+* **Standing preferences (pinned notes):** a user-tier note can be pinned (`memories.pinned`); there is no limit on how many. Each prompt carries the 15 pinned notes most relevant to the user's message (the same keyword overlap as below, newest first among equals; with no message, the newest 15) as "standing preferences the user asked you to always remember". They are not part of the 20-by-recency retrieval below, and are never pruned (the 200-note cap counts only ordinary notes). The `remember` skill takes an optional `always` (`yes`) that pins the note. On every `remember` call the pinned notes (the 40 sharing the most words with the new one) are compared with it: the model is asked (5 s limit) whether it changes or restates one of them, with a word-overlap fallback (60 % of the shorter note's words) when it cannot answer; if so that note is rewritten in place and stays pinned, so a changed preference replaces the old one instead of sitting beside it. Existing notes are pinned with `python -m brain.personality.pins list|pin|unpin <id>`. The status page's Overview marks pinned notes. Only the user tier can be pinned; the personality's own notes cannot yet.
 * **Memory Retrieval Strategy (V1):** When synthesizing prompts, `prompts.py` retrieves the **last 20 memory notes by recency**, boosted by keyword overlap matching against tokens in the active user turn. (Semantic vector retrieval is deferred to V2).
 * **Prompt Synthesis (`prompts.py`):**
   * Traits/mood in neutral range ($30\text{–}70$) are omitted to prevent system prompt bloat.
@@ -376,6 +379,7 @@ Governed by [DESIGN_AVATAR_EVOLUTION_FLOW.md](DESIGN_AVATAR_EVOLUTION_FLOW.md):
 
 ### 1a. Return Greeting (`_handle_presence_transition`)
 * On `User_Away -> User_Active`, unless `greet_on_return` is off or `greet_cooldown_s` has not elapsed (a just-revealed look always greets), the greeting is delivered exactly like a model reply, in this order: store it as an `assistant` interaction (`provider = "presence"`), broadcast `chat_response`, broadcast `play_gesture` (`greet`), then speak it (after the TTS warm-up above). The text must reach chat and history even if the voice is slow, falls back, or the overlay is not connected when the speech envelopes are sent.
+* **The words are the character's own.** The text is written by the local model with the character's system prompt (persona, traits, mood, look, memories), told the time of day and the last six greetings so it does not repeat itself, in parallel with the wait for the overlay. If the model is unavailable, takes longer than 15 s, or answers with nothing usable or more than 300 characters, one of the fixed lines (`greet.return.*`) is used. A just-revealed look keeps its fixed show-off line. Greetings given are remembered in `agent_state.recent_greetings`. The greeting after a personality load uses the same writer.
 * The `presence.transition` event's `greeted` flag means the greeting text was chosen and delivered, not that audio played; audio outcome is the separate `speech.chunk` event (`backend`, `synth_s`).
 
 ### 2. Non-Intrusive Placement (`placement.py`)

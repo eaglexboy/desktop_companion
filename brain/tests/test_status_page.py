@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import struct
+from typing import Any
 
 import httpx
 import pytest
@@ -340,6 +341,23 @@ def test_looks_reports_the_lock_on_an_imported_model_until_it_is_unlocked(
     )
     assert _client().get("/api/looks").json()["locked"] is False
 
+    # a personality's own rule wins over the model it wears
+    conn = sqlite3.connect(settings.personality_db_path)
+    conn.execute("INSERT INTO agent_state VALUES ('look_policy', 'locked')")
+    conn.commit()
+    assert _client().get("/api/looks").json()["locked"] is True
+    conn.execute(
+        "UPDATE agent_state SET value = 'unlocked' WHERE key = 'look_policy'"
+    )
+    entry["look_spec"]["base_template"] = "custom:miss"
+    (settings.deploy_dir / "manifest.json").write_text(
+        json.dumps({"current_version": 1, "versions": [entry]})
+    )
+    conn.execute("DELETE FROM agent_state WHERE key = 'look_unlocked_for'")
+    conn.commit()
+    conn.close()
+    assert _client().get("/api/looks").json()["locked"] is False
+
 
 def test_animations_lists_libraries_and_what_each_body_gets(settings):
     import json
@@ -420,7 +438,12 @@ class FakeBrain:
         self.body: dict = {"status": "building"}
 
     async def __call__(
-        self, method: str, path: str, body: dict | None = None
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        timeout: float | None = None,
     ) -> httpx.Response:
         self.calls.append((method, path, body))
         return httpx.Response(self.status, json=self.body)
@@ -1205,6 +1228,7 @@ def test_nothing_outside_the_writing_pages_can_change_anything(settings):
                     "/api/model-settings/",
                     "/api/language/",
                     "/api/config/",
+                    "/api/personalities",
                 )
             ), route.path
     assert (
@@ -1406,3 +1430,197 @@ def test_every_config_section_has_its_own_settings_page(settings):
     } - config_editor.HIDDEN_TABLES
     assert tables == covered
     assert len(pages) == len(set(pages))  # no table on two pages
+
+
+# --- the Personalities page -------------------------------------------------------------------
+
+
+def test_personality_routes_relay_to_the_brain(settings, brain):
+    client = _client()
+    for method, path, target, body in (
+        ("POST", "/api/personalities", "/personalities", {"display_name": "A"}),
+        (
+            "PUT",
+            "/api/personalities/mascot",
+            "/personalities/mascot",
+            {"traits": {}},
+        ),
+        (
+            "PUT",
+            "/api/personalities/mascot/voice",
+            "/personalities/mascot/voice",
+            {"audio_base64": None},
+        ),
+        (
+            "POST",
+            "/api/personalities/mascot/load",
+            "/personalities/mascot/load",
+            None,
+        ),
+        ("POST", "/api/personalities/save", "/personalities/save", None),
+        ("DELETE", "/api/personalities/mascot", "/personalities/mascot", None),
+    ):
+        brain.calls.clear()
+        kwargs: dict[str, Any] = {"json": body} if body is not None else {}
+        r = client.request(method, path, headers=WRITE_HEADERS, **kwargs)
+        assert r.status_code == 202, (path, r.text)
+        assert brain.calls == [(method, target, body)]
+    brain.calls.clear()
+    client.get("/api/personalities")
+    client.get("/api/personalities/mascot")
+    assert brain.calls == [
+        ("GET", "/personalities", None),
+        ("GET", "/personalities/mascot", None),
+    ]
+
+
+def test_personality_writes_need_the_guards_and_a_clean_id(settings, brain):
+    client = _client()
+    no_header = {
+        k: v for k, v in WRITE_HEADERS.items() if k != "x-deskmate-admin"
+    }
+    assert (
+        client.delete(
+            "/api/personalities/mascot", headers=no_header
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/personalities", json={}, headers=no_header
+        ).status_code
+        == 403
+    )
+    # An id that is not a plain slug never reaches the brain.
+    assert client.delete(
+        "/api/personalities/..%2Fx", headers=WRITE_HEADERS
+    ).status_code in (404, 405)
+    assert (
+        client.delete(
+            "/api/personalities/Bad_Id", headers=WRITE_HEADERS
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get("/api/personalities/Bad.Id/picture.png").status_code == 404
+    )
+    assert brain.calls == []
+
+
+def test_the_engine_list_and_voice_preview_go_through_the_brain(
+    settings, brain, monkeypatch
+):
+    client = _client()
+    client.get("/api/personalities/engines")
+    assert brain.calls == [("GET", "/personalities/engines", None)]
+
+    # The audio comes back as audio, with the engine that spoke.
+    sent = []
+
+    async def speaks(method, path, body=None, *, timeout=None):
+        sent.append((method, path, body, timeout))
+        return httpx.Response(
+            200, content=b"RIFFwav", headers={"X-Voice-Engine": "pocket_cpu"}
+        )
+
+    monkeypatch.setattr(status_app, "_brain", speaks)
+    body = {"id": "mascot", "text": "hi", "engine": "pocket_cpu"}
+    r = client.post(
+        "/api/personalities/voice/preview", json=body, headers=WRITE_HEADERS
+    )
+    assert r.status_code == 200 and r.content == b"RIFFwav"
+    assert r.headers["content-type"] == "audio/wav"
+    assert r.headers["x-voice-engine"] == "pocket_cpu"
+    assert sent == [
+        ("POST", "/personalities/voice/preview", body, 90.0)
+    ]  # a slow engine gets time
+
+    # A refusal from the brain reaches the page with its reason.
+    async def refuses(method, path, body=None, *, timeout=None):
+        return httpx.Response(502, json={"detail": "RuntimeError: down"})
+
+    monkeypatch.setattr(status_app, "_brain", refuses)
+    r = client.post(
+        "/api/personalities/voice/preview", json=body, headers=WRITE_HEADERS
+    )
+    assert r.status_code == 502 and "down" in r.json()["detail"]
+
+
+def test_an_engines_settings_are_read_through_the_brain(settings, brain):
+    client = _client()
+    r = client.get("/api/personalities/engines/pocket_cpu/settings")
+    assert r.status_code == 202  # the fake brain's answer, relayed as it is
+    assert brain.calls == [
+        ("GET", "/personalities/engines/pocket_cpu/settings", None)
+    ]
+    brain.calls.clear()
+    # a name that is not a plain engine name never reaches the brain
+    assert (
+        client.get("/api/personalities/engines/..%2Fx/settings").status_code
+        == 404
+    )
+    assert (
+        client.get("/api/personalities/engines/-x/settings").status_code == 404
+    )
+    assert brain.calls == []
+
+
+def test_a_voice_preview_needs_the_guards_and_a_clean_id(settings, brain):
+    client = _client()
+    no_header = {
+        k: v for k, v in WRITE_HEADERS.items() if k != "x-deskmate-admin"
+    }
+    assert (
+        client.post(
+            "/api/personalities/voice/preview",
+            json={"id": "mascot"},
+            headers=no_header,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/personalities/voice/preview",
+            json={"id": "../x"},
+            headers=WRITE_HEADERS,
+        ).status_code
+        == 404
+    )
+    assert brain.calls == []
+
+
+def test_personality_picture_is_served_from_the_profile_folder(settings):
+    folder = settings.deploy_dir / "personalities" / "mascot"
+    folder.mkdir(parents=True)
+    (folder / "thumbnail.png").write_bytes(b"\x89PNG fake")
+    client = _client()
+    r = client.get("/api/personalities/mascot/picture.png")
+    assert r.status_code == 200 and r.content == b"\x89PNG fake"
+    assert client.get("/api/personalities/other/picture.png").status_code == 404
+
+
+def test_a_voice_sample_may_be_larger_than_other_writes(settings, brain):
+    big = {"audio_base64": "A" * 100_000}
+    client = _client()
+    assert (
+        client.put(
+            "/api/personalities/mascot/voice", json=big, headers=WRITE_HEADERS
+        ).status_code
+        == 202
+    )
+    assert (
+        client.put(
+            "/api/personalities/mascot", json=big, headers=WRITE_HEADERS
+        ).status_code
+        == 413
+    )
+
+
+def test_the_personalities_page_is_in_the_companion_group(settings):
+    html = _client().get("/").text
+    side = html[html.index('id="nav"') : html.index("</aside>")]
+    companion = side[
+        side.index('id="g-companion"') : side.index('id="g-appearance"')
+    ]
+    assert 'data-tab="personalities"' in companion
+    assert 'id="tab-personalities"' in html

@@ -40,7 +40,7 @@ class _ScriptedBackend(TTSBackend):
         self.calls: list[str] = []
 
     async def synthesize(
-        self, text, out_wav_path, *, voice_id=None, params=None
+        self, text, out_wav_path, *, voice_id=None, params=None, language=None
     ) -> None:
         self.calls.append(text)
         if self.fails:
@@ -119,7 +119,13 @@ async def test_pool_logs_a_warning_when_a_remote_fails_and_piper_takes_over(
 ):
     class _TimeoutBackend(TTSBackend):
         async def synthesize(
-            self, text, out_wav_path, *, voice_id=None, params=None
+            self,
+            text,
+            out_wav_path,
+            *,
+            voice_id=None,
+            params=None,
+            language=None,
         ) -> None:
             raise httpx.ReadTimeout(
                 ""
@@ -570,6 +576,10 @@ async def test_tts_serve_voice_sample_replaces_seed(tmp_path):
     seen = {}
 
     def handler(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"parameters": [{"name": "reference_text"}]}
+            )
         seen.update(json.loads(request.content))
         return httpx.Response(
             200, json={"audio_base64": base64.b64encode(b"x").decode()}
@@ -586,6 +596,82 @@ async def test_tts_serve_voice_sample_replaces_seed(tmp_path):
     assert "seed" not in seen
     assert base64.b64decode(seen["audio_base64"]) == b"REF"
     assert seen["reference_text"] == "hello"
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "sent"),
+    [
+        (httpx.Response(200, json={"parameters": [{"name": "text"}]}), False),
+        (
+            httpx.Response(
+                200, json={"parameters": [{"name": "reference_text"}]}
+            ),
+            True,
+        ),
+        # Nothing to go on: the transcript is sent.
+        (httpx.Response(500), True),
+        (httpx.Response(200, json={}), True),
+    ],
+)
+async def test_tts_serve_sends_reference_text_only_where_listed(
+    tmp_path, capabilities, sent
+):
+    import json
+
+    sample = tmp_path / "ref.wav"
+    sample.write_bytes(b"REF")
+    seen = []
+
+    def handler(request):
+        if request.method == "GET":
+            return capabilities
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"audio_base64": base64.b64encode(b"x").decode()}
+        )
+
+    entry = TTSRemoteEntry(
+        base_url="http://t", voice_sample=str(sample), voice_sample_text="hello"
+    )
+    backend = TTSServeBackend(entry)
+    backend._http = httpx.AsyncClient(
+        base_url="http://t", transport=_mock_transport(handler)
+    )
+    await backend.synthesize("hi", tmp_path / "o.wav")
+    assert ("reference_text" in seen[0]) is sent
+    assert "audio_base64" in seen[0]
+
+
+async def test_tts_serve_asks_for_capabilities_once_until_a_422(tmp_path):
+    asked = []
+    status = [200, 200, 422, 200]
+
+    def handler(request):
+        if request.method == "GET":
+            asked.append(request)
+            return httpx.Response(200, json={"parameters": []})
+        return httpx.Response(
+            status.pop(0),
+            json={"audio_base64": base64.b64encode(b"x").decode()},
+        )
+
+    backend = TTSServeBackend(TTSRemoteEntry(base_url="http://t"))
+    backend._http = httpx.AsyncClient(
+        base_url="http://t", transport=_mock_transport(handler)
+    )
+
+    async def say():
+        await backend.synthesize(
+            "hi", tmp_path / "o.wav", params={"reference_text": "x"}
+        )
+
+    await say()
+    await say()
+    assert len(asked) == 1
+    with pytest.raises(httpx.HTTPStatusError):
+        await say()
+    await say()
+    assert len(asked) == 2
 
 
 @pytest.mark.asyncio

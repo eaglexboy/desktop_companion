@@ -32,3 +32,7 @@ Getting an authored model to import, animate and speak well is real work (cleani
 * **A stored on/off flag** (as first sketched). It can drift from reality (a version restored or an API call changes the look without clearing it), and "unlock" would have to be remembered per model anyway.
 * **A config setting.** The user wants to free it by talking to the companion, in the moment, not by editing a file.
 * **Letting the designer change a locked look in small ways.** An imported model takes no wardrobe, and a palette tweak over a textured model does nothing visible, so there is nothing safe to offer.
+
+## 5. Per-personality policy
+
+A personality can override the derived lock with `look_lock` (`locked` / `unlocked`; `auto` keeps this ADR's behaviour). See [ADR_PERSONALITY_PROFILES.md](ADR_PERSONALITY_PROFILES.md). The Looks tab's `locked` flag honours it.

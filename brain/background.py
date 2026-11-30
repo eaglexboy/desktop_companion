@@ -33,9 +33,17 @@ async def _reflection_loop(state: AppState) -> None:
     while True:
         await asyncio.sleep(state.settings.personality.reflection_interval_s)
         try:
-            await run_reflection(
-                state.store, state.local_pool, state.language.autonomous()
+            result = await run_reflection(
+                state.store,
+                state.local_pool,
+                state.language.autonomous(),
+                tiered=state.personalities.active_id is not None,
             )
+            if result.changed:
+                # A crash loses at most one cycle of what the character earned.
+                await asyncio.to_thread(
+                    state.personalities.snapshot, "reflection"
+                )
         except Exception:
             logger.exception("reflection loop iteration failed")
         try:

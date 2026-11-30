@@ -12,6 +12,7 @@ import { initAnimations } from "./animations.js";
 import { initBuild } from "./build.js";
 import { initSettings } from "./settings.js";
 import { initLanguage } from "./language.js";
+import { initPersonalities } from "./personalities.js";
 import { initConfig } from "./config.js";
 import { initResources } from "./resources.js";
 import { initLogs } from "./logs.js";
@@ -29,6 +30,7 @@ initAnimations();
 initBuild();
 initSettings();
 initLanguage();
+initPersonalities();
 initConfig();
 initTabs(); // after the listeners above, so the first "tab" event reaches them
 initOverview(); // starts polling; the first result fans out to every panel
