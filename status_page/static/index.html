@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="/static/css/build.css">
   <link rel="stylesheet" href="/static/css/settings.css">
   <link rel="stylesheet" href="/static/css/language.css">
+  <link rel="stylesheet" href="/static/css/personalities.css">
   <link rel="stylesheet" href="/static/css/config.css">
   <link rel="stylesheet" href="/static/css/resources.css">
   <script type="importmap">
@@ -47,6 +48,7 @@
           <button role="tab" data-tab="timeline">Mood timeline</button>
           <button role="tab" data-tab="chat">Chat &amp; memory</button>
           <button role="tab" data-tab="skills">Skills</button>
+          <button role="tab" data-tab="personalities">Personalities</button>
           <button role="tab" data-tab="language">Language</button>
         </div>
         <div class="group" role="group" aria-labelledby="g-appearance">
@@ -160,7 +162,8 @@
             lip-sync. Voice engines are read when the brain starts. Part of <code>config.toml</code>: <b>Save</b> checks
             the whole file first, keeps your comments and layout, and keeps the previous version as
             <code>config.toml.bak</code>. A setting marked <span class="chip">live</span> applies at once; the rest are
-            read at startup. Secrets are never shown or changed here.</p>
+            read at startup. Secrets are never shown or changed here.
+          </p>
           <div data-cfg-page="voice"></div>
         </section>
       </div>
@@ -183,7 +186,8 @@
           <p class="reasoning-note">The keyboard shortcuts for talking to the companion. Part of
             <code>config.toml</code>: <b>Save</b> checks the whole file first, keeps your comments and layout, and keeps
             the previous version as <code>config.toml.bak</code>. A setting marked <span class="chip">live</span>
-            applies at once; the rest are read at startup. Secrets are never shown or changed here.</p>
+            applies at once; the rest are read at startup. Secrets are never shown or changed here.
+          </p>
           <div data-cfg-page="shortcuts"></div>
         </section>
       </div>
@@ -206,7 +210,8 @@
           <p class="reasoning-note">How the companion's look is built and how often it may redesign itself. Part of
             <code>config.toml</code>: <b>Save</b> checks the whole file first, keeps your comments and layout, and keeps
             the previous version as <code>config.toml.bak</code>. A setting marked <span class="chip">live</span>
-            applies at once; the rest are read at startup. Secrets are never shown or changed here.</p>
+            applies at once; the rest are read at startup. Secrets are never shown or changed here.
+          </p>
           <div data-cfg-page="appearance"></div>
         </section>
       </div>
@@ -242,11 +247,207 @@
             would lock you out or move your data, so these are changed in config.toml. Part of <code>config.toml</code>:
             <b>Save</b> checks the whole file first, keeps your comments and layout, and keeps the previous version as
             <code>config.toml.bak</code>. A setting marked <span class="chip">live</span> applies at once; the rest are
-            read at startup. Secrets are never shown or changed here.</p>
+            read at startup. Secrets are never shown or changed here.
+          </p>
           <div data-cfg-page="server,storage"></div>
         </section>
       </div>
 
+      <div class="tab" id="tab-personalities">
+        <section class="wide">
+          <h2>Personalities <span class="sp"></span><span class="muted" id="psSummary"></span></h2>
+          <p class="reasoning-note">A personality is a saved character: its look, temperament, name, private memories
+            and
+            voice. Exactly one is <b>active</b>; loading another saves the active one first and then swaps everything
+            (a new look takes about half a minute to build). What the user told it stays shared by all of them. You can
+            also ask the companion: <i>“load personality Mascot”</i>. Profiles are folders in the deploy directory;
+            <code>config.toml</code> is never written.
+          </p>
+          <div class="status" id="psNotice" role="status" aria-live="polite"></div>
+          <div class="ps-bar">
+            <input id="psNewName" type="text" maxlength="60" placeholder="Name for a new personality" autocomplete="off"
+              aria-label="Name for a new personality">
+            <button id="psSaveCurrent" type="button" class="primary"
+              title="Keep the companion as it is now (look, traits, memories, voice) under this name">Save the companion
+              as this</button>
+            <button id="psCreateEmpty" type="button"
+              title="A new character with neutral traits, to fill in below. It keeps the current look until it has its own">Add
+              an empty one</button>
+          </div>
+          <div class="ps-bar">
+            <label for="psImportFile">Import a personality file</label>
+            <input id="psImportFile" type="file" accept=".zip,application/zip" aria-label="A personality file (zip)">
+            <button id="psImportRead" type="button" disabled
+              title="See what the file holds before anything is made">Read it</button>
+          </div>
+          <div class="ps-import" id="psImport" hidden>
+            <p id="psImportSummary"></p>
+            <label>Name in the list <input id="psImportName" type="text" maxlength="60" autocomplete="off"></label>
+            <h4>Speech engines, in order of preference</h4>
+            <div id="psImportEngines"></div>
+            <p class="muted">Pick the engines to use on this machine, first choice first; an empty choice is skipped, and
+              none picked follows the configured order. The file carries no engine, because the ones installed differ
+              between machines. An engine marked <i>can clone</i> can use the reference voice; the others speak with
+              their own voice. You can change this later on the personality’s own page.</p>
+            <div class="ps-row">
+              <button id="psImportDo" type="button" class="primary">Import as a new personality</button>
+              <button id="psImportCancel" type="button">Cancel</button>
+            </div>
+          </div>
+          <div class="ps-cards" id="psCards"></div>
+        </section>
+        <section class="wide" id="psEditor" hidden>
+          <h2><span id="psEditTitle"></span> <span class="chip" id="psActiveChip" hidden>active</span> <span
+              class="sp"></span>
+            <span class="chip stale" id="psDirty" hidden>unsaved changes</span>
+          </h2>
+          <p class="reasoning-note" id="psActiveNote" hidden>This is the active personality, so what you change here
+            changes the companion itself, now.</p>
+          <div class="reasoning-note problems warn" id="psProblems" hidden></div>
+          <div class="ps-grid">
+            <div class="ps-card">
+              <h3>Identity</h3>
+              <label>Name in the list <input id="psDisplay" type="text" maxlength="60" autocomplete="off"></label>
+              <label>What it calls itself <input id="psIdentity" type="text" maxlength="60" autocomplete="off"></label>
+              <label>Who it is and how it talks
+                <textarea id="psPersona" rows="7" maxlength="2000" spellcheck="true"
+                  placeholder="Describe the character, e.g. a French butler who answers in a very polite, servant manner and occasionally mixes in French words, like “Oui, Monsieur, I will do that.”"></textarea>
+                <span class="muted"><span id="psPersonaCount">0 / 2000</span> · Written to the companion as part of
+                  every reply it gives, so describe its character, its manner and any words or phrases it should use.
+                  It starts as the default companion’s text; edit it to change the character, or clear it to go back to
+                  the default.</span>
+              </label>
+              <label>Model
+                <select id="psModel"></select>
+                <span class="muted" id="psModelNote">The body it wears. Its colours, outfit and accessories stay as they
+                  are. On the active personality the change is made now and the new look takes about half a minute to
+                  build; another one wears it when it is loaded. This is your choice, so it is made even while the look
+                  is locked.</span>
+              </label>
+              <div id="psAnimations" class="ps-row" hidden>
+                <span class="muted" id="psAnimationsState"></span>
+                <button id="psAnimationsMake" type="button">Make animations</button>
+              </div>
+              <h4>Look</h4>
+              <div class="ps-look">
+                <img id="psPicture" alt="" hidden>
+                <div class="muted" id="psBody"></div>
+              </div>
+              <label>Changing the look
+                <select id="psLookLock">
+                  <option value="auto">Automatic: keeps an imported model, may change a generated look</option>
+                  <option value="locked">Locked: keeps this look, never changes it</option>
+                  <option value="accessories">Accessories only: may add or remove accessories, never the body, clothes
+                    or colours</option>
+                  <option value="unlocked">Unlocked: may change its look, even an imported model</option>
+                </select>
+                <span class="muted">Applies while this personality is active. A locked companion declines
+                  look changes until you tell it that it may; the choice is saved with the personality, so it
+                  returns when you load it.</span>
+              </label>
+              <p class="muted">Apart from the model, the look is whatever the character last wore; it changes when the character does.</p>
+            </div>
+            <div class="ps-card">
+              <h3>Temperament</h3>
+              <div id="psTraits"></div>
+              <p class="muted">Where the character starts. It keeps drifting with use and is saved back when you swap
+                away, after each reflection and on shutdown.</p>
+            </div>
+            <div class="ps-card">
+              <h3>Voice</h3>
+              <h4>Reference audio</h4>
+              <div class="muted" id="psVoiceState"></div>
+              <audio id="psVoiceAudio" controls preload="none" hidden></audio>
+              <div class="ps-row">
+                <input id="psVoiceFile" type="file" accept=".wav,audio/wav,audio/x-wav" aria-label="Voice sample (WAV)">
+                <button id="psVoiceUpload" type="button" disabled>Use this sample</button>
+                <button id="psVoiceRemove" type="button">Remove sample</button>
+              </div>
+              <h4>Reference audio transcript</h4>
+              <label>Exactly what the sample says
+                <textarea id="psVoiceText" rows="4" maxlength="4000" autocomplete="off"
+                  placeholder="The words spoken in the sample, as written"></textarea>
+              </label>
+              <p class="muted"><span id="psVoiceTextCount"></span> Some engines clone a voice better, or only work,
+                when they are told what the sample says; the others ignore it. It is sent with the sample when speaking
+                and in previews, and travels in the exported file. Leave it empty if you do not know it.</p>
+              <h4>Speech engines, in order of preference</h4>
+              <div class="ps-engines" id="psEngineList"></div>
+              <div class="ps-row">
+                <button id="psEngineReset" type="button"
+                  title="Forget this personality's order and use the one in config.toml">Use
+                  the configured order</button>
+              </div>
+              <p class="muted">The first engine that can speak the language of the moment is used; if it fails, the
+                next one is. An engine that does not speak that language is skipped, so a Spanish engine takes over
+                Spanish turns. Piper is always the last resort. <b>Settings</b> are kept per engine, because a
+                preset or seed chosen for one engine means nothing to another.</p>
+              <details>
+                <summary>Settings for every engine (JSON)</summary>
+                <label>Only a seed is used, and only by an engine that takes one <input id="psVoiceParams" type="text"
+                    placeholder='{"seed": 1}' autocomplete="off" spellcheck="false"></label>
+              </details>
+              <p class="muted">A WAV of a few seconds to 60, at most 8 MB. Engines that cannot clone a voice keep
+                their own. While a personality has a voice, automatic voice changes are paused. A voice sample takes
+                priority over a seed. Without a sample, a personality speaks with the engine's own voice (it does not
+                clone the clip set for the engine in <code>config.toml</code>, which belongs to the companion when no
+                personality is active).</p>
+              <h4>Languages</h4>
+              <div class="ps-lang">
+                <label>Home language <input id="psLangHome" type="text" placeholder="blank = the Language page’s"
+                    autocomplete="off"></label>
+                <label class="ps-check"><input id="psFluencyOwn" type="checkbox"> <span>Its own fluency in other
+                    languages</span></label>
+                <label>Fluency in other languages: <b id="psFluencyOut"></b>
+                  <input id="psFluency" type="range" min="0" max="100" step="1"></label>
+                <div id="psByLanguage"></div>
+                <button id="psAddLanguage" type="button">Add a language</button>
+                <label class="ps-check"><input id="psCsOwn" type="checkbox"> <span>Its own code-switching</span></label>
+                <label>Code-switching: <b id="psCsOut"></b>
+                  <input id="psCs" type="range" min="0" max="100" step="1"></label>
+              </div>
+              <p class="muted">What is not ticked or filled in follows the <b>Language</b> page, so a character only
+                needs what is different about it. Fluency is how well it speaks a language that is not its home:
+                below the native level it speaks it with its home accent, and very low it answers mostly in its home
+                language. A language added here overrides the general level for that language. Code-switching 0 keeps
+                one language per reply; higher lets it mix languages the way you do, and from 50 it also switches on
+                its own. These apply while this personality is active.</p>
+              <div class="ps-row">
+                <input id="psVoicePreviewText" type="text" autocomplete="off" maxlength="300" aria-label="Text to speak"
+                  placeholder="Hello! This is how I sound.">
+                <select id="psVoicePreviewEngine" aria-label="Engine to preview"></select>
+                <button id="psVoicePlay" type="button">Play preview</button>
+              </div>
+              <label class="ps-check"><input id="psVoiceNoSample" type="checkbox"> <span>Preview without the sample
+                  (to compare, or to hear a seed)</span></label>
+              <div class="muted" id="psVoicePreviewState">Previews use the sample saved above and the engine and
+                settings as typed, without saving them. It plays here, not on the companion.</div>
+            </div>
+            <div class="ps-card">
+              <h3>Memory</h3>
+              <label>Who can see its private notes
+                <select id="psMemoryMode">
+                  <option value="separate">Only this personality</option>
+                  <option value="shared">Also other “shared” personalities</option>
+                </select></label>
+              <div id="psNotes"></div>
+              <button id="psAddNote" type="button">Add a note</button>
+              <p class="muted">Its own notes (opinions, in-jokes, shared history), at most 200. Facts about you are kept
+                separately, for every personality, on the Chat &amp; memory page.</p>
+            </div>
+          </div>
+          <div class="muted" id="psExportNotes" hidden></div>
+          <div class="ps-bar ps-actions">
+            <button id="psDelete" type="button" class="danger">Delete</button>
+            <button id="psExport" type="button"
+              title="A file with its name, character text, temperament, reference voice and base model (with the animations refitted to it), to share or to keep. Private notes, outfits, accessories, shared animation packs and the speech engines are not in it.">Export</button>
+            <span class="sp"></span>
+            <button id="psLoad" type="button" title="Save the active one, then become this one">Load</button>
+            <button id="psRevert" type="button" disabled>Discard changes</button>
+            <button id="psSave" type="button" class="primary" disabled>Save</button>
+          </div>
+        </section>
+      </div>
       <div class="tab" id="tab-language">
         <section class="wide">
           <h2>Language settings <span class="sp"></span><span class="muted" id="lgSummary"></span></h2>
@@ -297,7 +498,8 @@
                   <input id="lgCs" type="range" min="0" max="100" step="1"></label>
               </div>
               <p class="muted">0 keeps one language per reply. Higher lets it mix languages the way you do; from 50 it
-                also switches on its own.</p>
+                also switches on its own. A personality can set its own levels (Personalities, Voice, Languages); while
+                it is active they replace these, and what it leaves empty follows these.</p>
               <div id="lgEffect" class="lang-effect"></div>
             </div>
             <div class="lang-card">
@@ -367,7 +569,8 @@
             <button id="rsTable" aria-pressed="false">Table</button>
           </h2>
           <p class="muted" id="rsHint"></p>
-          <p class="muted" id="rsEmpty" hidden>No samples for this range yet. The status service records one every 30 seconds while it runs.</p>
+          <p class="muted" id="rsEmpty" hidden>No samples for this range yet. The status service records one every 30
+            seconds while it runs.</p>
         </section>
         <div id="rsCharts"></div>
       </div>

@@ -196,6 +196,11 @@ async def test_describe_reports_every_skill_with_usage_counters():
         "get_language",
         "auto_language",
         "unlock_look",
+        "load_personality",
+        "list_personalities",
+        "save_personality",
+        "create_personality",
+        "transcribe_audio",
     }
     assert (
         by_name["change_look"]["enabled"] is False

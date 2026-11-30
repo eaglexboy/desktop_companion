@@ -580,6 +580,9 @@ class TurnLanguage:
     def __init__(self, config, store, emit: Callable[..., None] | None = None):
         self._store = store
         self._emit = emit or (lambda *a, **k: None)
+        self._character = (
+            None  # the active personality's own levels, if it has any
+        )
         self.apply(config, initial=store.get_agent_state(self.LAST_KEY))
 
     def apply(self, config, *, initial: str | None = None) -> None:
@@ -589,6 +592,8 @@ class TurnLanguage:
         keep = initial or getattr(
             getattr(self, "resolver", None), "current", None
         )
+        self._config = config
+        config = with_character(config, self._character)
         self.default = config.home  # the home language is the auto fallback
         self.profile = LanguageProfile(config)
         self.resolver = LanguageResolver(
@@ -598,6 +603,13 @@ class TurnLanguage:
             known=config.enabled,
             initial=keep,
         )
+
+    def set_character(self, levels) -> None:
+        """The active personality's own language levels (None for none): what it sets replaces
+        the settings' value, what it leaves empty follows them. Safe while running.
+        """
+        self._character = levels
+        self.apply(self._config)
 
     @property
     def pin(self) -> str | None:
@@ -678,6 +690,31 @@ class TurnLanguage:
 
 
 # --- character: home language, fluency, code-switching (ADR 2.6) --------------
+
+
+def with_character(config, levels):
+    """`config` with a personality's own language levels laid over its character fields.
+    `levels` has `home`, `fluency`, `fluency_by_language` and `code_switching` (a personality's
+    `LanguageDoc`); one left empty changes nothing. The per-language levels are added to the
+    settings', and win where both name a language."""
+    if levels is None:
+        return config
+    own = config.profile
+    update: dict = {}
+    if levels.home:
+        update["home"] = levels.home
+    if levels.fluency is not None:
+        update["fluency"] = levels.fluency
+    if levels.fluency_by_language:
+        update["fluency_by_language"] = {
+            **own.fluency_by_language,
+            **levels.fluency_by_language,
+        }
+    if levels.code_switching is not None:
+        update["code_switching"] = levels.code_switching
+    if not update:
+        return config
+    return config.model_copy(update={"profile": own.model_copy(update=update)})
 
 
 class LanguageProfile:

@@ -1,15 +1,10 @@
 """Local STT backend: faster-whisper (https://github.com/SYSTRAN/faster-whisper).
 
-Decodes the WAV ourselves and hands faster-whisper a numpy float32 array
-rather than a file path. This isn't just a style choice: `WhisperModel.transcribe()`
-given a path calls its own `decode_audio()`, which shells out to PyAV's
-`av.open(..., metadata_errors="ignore")` -- some PyAV/faster-whisper version
-combinations raise `TypeError: open() got an unexpected keyword argument
-'metadata_errors'` there, since faster-whisper's PyAV version constraint has
-no upper bound and PyAV has changed that function's signature across
-releases. Decoding the WAV directly (stdlib `wave` + a plain
-linear-interpolation resample to the 16kHz Whisper expects) sidesteps that
-code path entirely.
+16-bit WAV is decoded here (stdlib `wave` + a plain linear-interpolation
+resample to the 16kHz Whisper expects) and handed over as a numpy float32
+array; other formats use faster-whisper's own `decode_audio()`. That calls
+PyAV with `metadata_errors=`, which PyAV 19 removed, so `av` is pinned below 19
+in pyproject.toml -- without the pin, transcribing by path raises `TypeError`.
 
 `WhisperModel.transcribe()` is a blocking, CPU/GPU-bound call (not async),
 so every call here runs inside `asyncio.to_thread` -- same pattern
@@ -69,6 +64,25 @@ def _resample_to_whisper_rate(
     return np.interp(x_new, x_old, audio).astype(np.float32)
 
 
+def _is_pcm16_wav(path: Path) -> bool:
+    try:
+        with wave.open(str(path), "rb") as wf:
+            return wf.getsampwidth() == 2
+    except (wave.Error, EOFError):
+        return False
+
+
+def _load_audio(path: Path) -> np.ndarray:
+    """16 kHz mono float32. 16-bit WAV (what the microphone produces) is decoded
+    here; any other file goes through faster-whisper's PyAV decoder."""
+    if _is_pcm16_wav(path):
+        audio, sample_rate = _read_wav_as_float32(path)
+        return _resample_to_whisper_rate(audio, sample_rate)
+    from faster_whisper import decode_audio
+
+    return decode_audio(str(path), sampling_rate=_WHISPER_SAMPLE_RATE)
+
+
 class FasterWhisperSTTBackend(STTBackend):
     def __init__(self, config: STTLocalConfig) -> None:
         self._config = config
@@ -94,8 +108,7 @@ class FasterWhisperSTTBackend(STTBackend):
         model = self._ensure_model_sync()
         # Whisper takes plain codes; a regional tag (es-mx) is just `es` to it.
         hint = primary_language(normalize_language(language) or "") or None
-        audio, sample_rate = _read_wav_as_float32(wav_path)
-        audio = _resample_to_whisper_rate(audio, sample_rate)
+        audio = _load_audio(wav_path)
         if self._config.model_size.endswith(".en"):
             # An English-only model cannot transcribe anything else.
             if hint not in (None, "en") and not self._warned_english_only:

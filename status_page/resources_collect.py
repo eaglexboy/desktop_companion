@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from brain.constants import GIGABYTE, KILOBYTE, MEGABYTE, TERABYTE
+
 CARD = "gpu card"  # the pseudo-process that holds whole-card GPU numbers
 KINDS = ("unit", "port", "match", "container")
 BACKENDS = ("auto", "linux", "psutil")
@@ -173,7 +175,7 @@ async def resolve_pid(target: Target) -> int | None:
 
 def _kb(text: str, key: str) -> float | None:
     match = re.search(rf"^{key}:\s+(\d+) kB", text, re.MULTILINE)
-    return round(int(match.group(1)) / 1024, 1) if match else None
+    return round(int(match.group(1)) / KILOBYTE, 1) if match else None
 
 
 def read_process(pid: int, proc_root: Path = Path("/proc")) -> dict | None:
@@ -221,7 +223,7 @@ def read_cgroup(
         pids = int((base / "pids.current").read_text())
     except (OSError, StopIteration, ValueError):
         return None
-    mb = 1024 * 1024
+    mb = MEGABYTE
     return {
         "rss_mb": round(current / mb, 1),
         "pss_mb": None,
@@ -253,10 +255,10 @@ _UNITS = {
     "MB": 1e6,
     "GB": 1e9,
     "TB": 1e12,
-    "KIB": 1024,
-    "MIB": 1024**2,
-    "GIB": 1024**3,
-    "TIB": 1024**4,
+    "KIB": KILOBYTE,
+    "MIB": MEGABYTE,
+    "GIB": GIGABYTE,
+    "TIB": TERABYTE,
 }
 
 
@@ -266,7 +268,7 @@ def parse_docker_size(text: str) -> float | None:
     if not match:
         return None
     return round(
-        float(match.group(1)) * _UNITS[match.group(2).upper()] / 1024**2, 1
+        float(match.group(1)) * _UNITS[match.group(2).upper()] / MEGABYTE, 1
     )
 
 
@@ -330,7 +332,7 @@ class PsutilBackend:
                     fds = getattr(proc, name)()
                 except ps.AccessDenied:
                     fds = None
-                mb = 1024 * 1024
+                mb = MEGABYTE
                 return {
                     "pid": pid,
                     "rss_mb": round(mem.rss / mb, 1),
@@ -456,7 +458,7 @@ def parse_xpu_ps(text: str) -> float:
         fields = line.split()
         if len(fields) >= 5 and fields[0].isdigit() and fields[-1].isdigit():
             total_kib += int(fields[-1])
-    return round(total_kib / 1024, 1)
+    return round(total_kib / KILOBYTE, 1)
 
 
 @dataclass

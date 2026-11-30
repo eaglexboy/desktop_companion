@@ -39,6 +39,7 @@ NEUTRAL_MOOD = 50.0
 # so a chosen name actually sticks instead of resetting each call.
 DEFAULT_NAME = "Deskmate"
 _NAME_KEY = "name"
+_PERSONA_KEY = "persona"
 
 # Canonical agent_state keys -- reserved for future features (autonomous
 # voice selection, avatar evolution staging). Never pre-seeded:
@@ -54,6 +55,7 @@ AGENT_STATE_KEYS = (
     "base_template_since",
     "language_pin",  # a language the user asked for, or absent for auto-detect
     "last_language",  # the language of the most recent turn
+    "active_personality",  # id of the loaded personality profile, or absent
 )
 
 _SCHEMA = """
@@ -92,6 +94,15 @@ CREATE TABLE IF NOT EXISTS reply_raw (
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
+    note TEXT NOT NULL,
+    -- 1 = a standing preference the user asked to always remember: put in every prompt, never pruned.
+    pinned INTEGER NOT NULL DEFAULT 0
+);
+-- The live self-tier notes of the active personality (ADR_PERSONALITY_PROFILES 2.2): what this
+-- character holds about its own experiences. `memories` stays the user tier.
+CREATE TABLE IF NOT EXISTS self_memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
     note TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS agent_state (
@@ -113,6 +124,11 @@ CREATE INDEX IF NOT EXISTS idx_personality_history_ts ON personality_history(kin
 HISTORY_RETENTION_S = 30 * 24 * 3600.0
 _HISTORY_MIN_DRIFT = 0.25
 _HISTORY_MAX_GAP_S = 300.0
+
+
+# The most pinned notes put in one prompt (the ones most relevant to the message). How many can
+# be pinned is not limited.
+MAX_STANDING_IN_PROMPT = 15
 
 
 @dataclass
@@ -161,6 +177,13 @@ class PersonalityStore:
         if "language" not in columns:
             self._conn.execute(
                 "ALTER TABLE interactions ADD COLUMN language TEXT"
+            )
+        memory_columns = {
+            r["name"] for r in self._conn.execute("PRAGMA table_info(memories)")
+        }
+        if "pinned" not in memory_columns:
+            self._conn.execute(
+                "ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
             )
 
     def _record(
@@ -243,6 +266,21 @@ class PersonalityStore:
                 (_NAME_KEY, name),
             )
 
+    def get_persona(self) -> str:
+        """The free-text description of who the companion is and how it speaks ("" if none)."""
+        row = self._conn.execute(
+            "SELECT value FROM identity WHERE key = ?", (_PERSONA_KEY,)
+        ).fetchone()
+        return row["value"] if row else ""
+
+    def set_persona(self, persona: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO identity(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (_PERSONA_KEY, persona),
+            )
+
     # --- traits (slow) ---
     def get_traits(self) -> dict[str, float]:
         rows = self._conn.execute("SELECT name, value FROM traits").fetchall()
@@ -310,27 +348,175 @@ class PersonalityStore:
 
     # --- memory notes (no weight column -- retrieval is recency + keyword
     # overlap, computed in brain/personality/prompts.py, not stored here) ---
-    def add_memory_note(self, note: str) -> None:
+    def add_memory_note(self, note: str, *, pinned: bool = False) -> int:
+        """Stores a user-tier note and returns its id. A pinned one is a standing preference
+        (see `pinned_memory_notes`)."""
         with self._conn:
-            self._conn.execute(
-                "INSERT INTO memories(ts, note) VALUES (?, ?)",
-                (time.time(), note),
+            cur = self._conn.execute(
+                "INSERT INTO memories(ts, note, pinned) VALUES (?, ?, ?)",
+                (time.time(), note, int(pinned)),
             )
+        return int(cur.lastrowid or 0)
 
     def recent_memory_notes(self, limit: int = 20) -> list[MemoryNote]:
+        """The newest ordinary notes (pinned ones come from `pinned_memory_notes`, always)."""
         rows = self._conn.execute(
-            "SELECT id, ts, note FROM memories ORDER BY ts DESC LIMIT ?",
+            "SELECT id, ts, note FROM memories WHERE pinned = 0 ORDER BY ts DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [MemoryNote(row["id"], row["ts"], row["note"]) for row in rows]
 
-    def prune_memory_notes(self, keep: int = 200) -> None:
+    def pinned_memory_notes(self) -> list[MemoryNote]:
+        """Every standing preference, newest first. A prompt carries the most relevant few."""
+        rows = self._conn.execute(
+            "SELECT id, ts, note FROM memories WHERE pinned = 1 ORDER BY ts DESC, id DESC"
+        ).fetchall()
+        return [MemoryNote(row["id"], row["ts"], row["note"]) for row in rows]
+
+    def count_pinned(self) -> int:
+        return int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE pinned = 1"
+            ).fetchone()[0]
+        )
+
+    def all_memory_notes(self) -> list[tuple[MemoryNote, bool]]:
+        """Every user-tier note with whether it is pinned, newest first (for the pin tool)."""
+        rows = self._conn.execute(
+            "SELECT id, ts, note, pinned FROM memories ORDER BY ts DESC, id DESC"
+        ).fetchall()
+        return [
+            (MemoryNote(r["id"], r["ts"], r["note"]), bool(r["pinned"]))
+            for r in rows
+        ]
+
+    def set_memory_pinned(self, note_id: int, pinned: bool) -> bool:
+        """Pins or unpins a note. False if there is no such note."""
+        row = self._conn.execute(
+            "SELECT pinned FROM memories WHERE id = ?", (note_id,)
+        ).fetchone()
+        if row is None:
+            return False
         with self._conn:
             self._conn.execute(
-                "DELETE FROM memories WHERE id NOT IN "
-                "(SELECT id FROM memories ORDER BY ts DESC LIMIT ?)",
+                "UPDATE memories SET pinned = ? WHERE id = ?",
+                (int(pinned), note_id),
+            )
+        return True
+
+    def update_memory_note(self, note_id: int, note: str) -> None:
+        """Rewrites a note in place (a changed preference), keeping it pinned if it was."""
+        with self._conn:
+            self._conn.execute(
+                "UPDATE memories SET note = ?, ts = ? WHERE id = ?",
+                (note, time.time(), note_id),
+            )
+
+    def prune_memory_notes(self, keep: int = 200) -> None:
+        """Keeps the newest `keep` ordinary notes. A pinned note is never pruned."""
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM memories WHERE pinned = 0 AND id NOT IN "
+                "(SELECT id FROM memories WHERE pinned = 0 ORDER BY ts DESC LIMIT ?)",
                 (keep,),
             )
+
+    # --- self tier: the active personality's own notes (ADR_PERSONALITY_PROFILES 2.2) ---
+    def add_self_note(self, note: str, ts: float | None = None) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO self_memories(ts, note) VALUES (?, ?)",
+                (time.time() if ts is None else ts, note),
+            )
+
+    def recent_self_notes(self, limit: int = 20) -> list[MemoryNote]:
+        rows = self._conn.execute(
+            "SELECT id, ts, note FROM self_memories ORDER BY ts DESC, id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [MemoryNote(row["id"], row["ts"], row["note"]) for row in rows]
+
+    def all_self_notes(self) -> list[MemoryNote]:
+        """Every live self note, oldest first."""
+        rows = self._conn.execute(
+            "SELECT id, ts, note FROM self_memories ORDER BY ts ASC, id ASC"
+        ).fetchall()
+        return [MemoryNote(row["id"], row["ts"], row["note"]) for row in rows]
+
+    def prune_self_notes(self, keep: int = 200) -> None:
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM self_memories WHERE id NOT IN "
+                "(SELECT id FROM self_memories ORDER BY ts DESC, id DESC LIMIT ?)",
+                (keep,),
+            )
+
+    def set_traits(self, values: dict[str, float]) -> None:
+        """Set the given traits outright (an edit from the personalities page)."""
+        with self._conn:
+            for name, value in values.items():
+                self._conn.execute(
+                    "UPDATE traits SET value = MAX(0, MIN(100, ?)) WHERE name = ?",
+                    (value, name),
+                )
+        self._record("traits", self.get_traits(), {}, "edit")
+
+    def replace_self_notes(self, notes: list[tuple[float, str]]) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM self_memories")
+            self._conn.executemany(
+                "INSERT INTO self_memories(ts, note) VALUES (?, ?)", notes
+            )
+
+    def replace_live_character(
+        self,
+        *,
+        traits: dict[str, float],
+        name: str,
+        persona: str = "",
+        self_notes: list[tuple[float, str]],
+        agent_state: dict[str, str | None],
+    ) -> None:
+        """Make the stored character the live one, in one transaction (a personality load,
+        ADR_PERSONALITY_PROFILES 2.4 step 4): traits (any not given go back to neutral), the
+        name, mood back to its baselines, the self tier, and the given agent_state keys.
+        """
+        now = time.time()
+        with self._conn:
+            for row in self._conn.execute("SELECT name FROM traits").fetchall():
+                value = max(
+                    0.0,
+                    min(100.0, float(traits.get(row["name"], NEUTRAL_TRAIT))),
+                )
+                self._conn.execute(
+                    "UPDATE traits SET value = ? WHERE name = ?",
+                    (value, row["name"]),
+                )
+            self._conn.execute(
+                "INSERT INTO identity(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (_NAME_KEY, name),
+            )
+            self._conn.execute(
+                "INSERT INTO identity(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (_PERSONA_KEY, persona),
+            )
+            self._conn.execute(
+                "UPDATE mood SET value = baseline, updated_at = ?", (now,)
+            )
+            self._conn.execute("DELETE FROM self_memories")
+            self._conn.executemany(
+                "INSERT INTO self_memories(ts, note) VALUES (?, ?)", self_notes
+            )
+            for key, value in agent_state.items():
+                self._conn.execute(
+                    "INSERT INTO agent_state(key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, value),
+                )
+        self._record("traits", self.get_traits(), {}, "personality")
+        self._record("mood", self.get_mood(), {}, "personality")
 
     # --- interaction log (feeds reflect.py) ---
     def log_interaction(

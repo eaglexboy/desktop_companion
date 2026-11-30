@@ -10,7 +10,9 @@ mirrors brain/llm_pool.py's `build_cloud_client()` registry pattern exactly.
   no WAV header construction needed. Voice precedence (engine-supported
   parts only): the entry's `voice_sample` (sent as `audio_base64`, plus
   `reference_text`), else a `seed`, else the engine default -- a sample
-  drops any seed, since the engine would otherwise get both.
+  drops any seed, since the engine would otherwise get both. Engines reject
+  fields they do not know, so `reference_text` is sent only to an engine
+  whose `capabilities_endpoint` lists it (or when that cannot be asked).
 - `"generic_openai"`: the OpenAI `/v1/audio/speech` contract -- POST
   `{input, **params}` (`model`/`voice` are mandatory per that contract but
   engine-specific/user-configured, so they come from `params`, never
@@ -28,7 +30,7 @@ from typing import Any
 import httpx
 
 from brain.config import TTSRemoteEntry
-from brain.voice.tts import TTSBackend
+from brain.voice.tts import TTSBackend, VoiceOverride, effective_override
 
 logger = logging.getLogger("deskmate.voice.tts_remote")
 
@@ -39,11 +41,64 @@ def _read_voice_sample(config: TTSRemoteEntry) -> bytes | None:
     return Path(config.voice_sample).expanduser().read_bytes()
 
 
+# The request fields the brain sets itself, so the settings controls leave them out.
+_BRAIN_FIELDS = {"text", "audio_base64", "reference_text", "language"}
+
+
 class TTSServeBackend(TTSBackend):
     def __init__(self, config: TTSRemoteEntry) -> None:
         self._config = config
         self._http = httpx.AsyncClient(
             base_url=config.base_url, timeout=config.timeout_s
+        )
+        self._override: VoiceOverride | None = None
+        # The request fields the engine lists in its capabilities; None until it has told us.
+        self._fields: frozenset[str] | None = None
+
+    def set_voice_override(self, override: VoiceOverride | None) -> None:
+        self._override = override
+
+    def _voice(self) -> tuple[bytes | None, str, dict[str, Any]]:
+        """(sample, its transcript, params) for the next request: a personality's voice
+        replaces the entry's own when this engine can clone, and only its seed otherwise.
+        """
+        override = effective_override(self._override)
+        if override is None:
+            return (
+                _read_voice_sample(self._config),
+                self._config.voice_sample_text,
+                {},
+            )
+        cloning = self._config.cloning or bool(self._config.voice_sample)
+        if cloning and override.sample is not None:
+            return (
+                override.sample.read_bytes(),
+                override.sample_text,
+                dict(override.params),
+            )
+        # An engine that cannot clone ignores the sample; a seed is only for one that takes seeds
+        # (it has seed voices, or its own params already set one), and the entry's own sample (if
+        # any) still applies.
+        seed = override.params.get("seed")
+        pools = self._config.seed_voices
+        has_seeds = "seed" in self._config.params or bool(
+            pools.male or pools.female or pools.male_robot or pools.female_robot
+        )
+        extra: dict[str, Any] = (
+            {"seed": seed} if seed is not None and has_seeds else {}
+        )
+        if (
+            override.engine is not None
+        ):  # this is the engine the personality pinned
+            extra = dict(
+                override.params
+            )  # all of its settings, e.g. a preset `voice`
+        if override.no_reference:
+            return (None, "", extra)
+        return (
+            _read_voice_sample(self._config),
+            self._config.voice_sample_text,
+            extra,
         )
 
     async def synthesize(
@@ -60,20 +115,97 @@ class TTSServeBackend(TTSBackend):
         # *instance* already is one engine/voice -- choosing between
         # instances (via TTSPool's priority order) is the voice-selection
         # mechanism here, not a per-call field.
-        payload = {"text": text, **self._config.params, **(params or {})}
-        sample = _read_voice_sample(self._config)
+        sample, sample_text, voice_params = self._voice()
+        payload = {
+            "text": text,
+            **self._config.params,
+            **voice_params,
+            **(params or {}),
+        }
         if sample is not None:
             # Sample beats seed: send the reference audio, never both.
             payload.pop("seed", None)
             payload["audio_base64"] = base64.b64encode(sample).decode("ascii")
-            if self._config.voice_sample_text:
-                payload["reference_text"] = self._config.voice_sample_text
+            if sample_text:
+                payload["reference_text"] = sample_text
+        if "reference_text" in payload and not await self._accepts(
+            "reference_text"
+        ):
+            del payload["reference_text"]
         response = await self._http.post(self._config.endpoint, json=payload)
+        if response.status_code == 422:
+            # The engine behind this address may have changed: ask it again next time.
+            self._fields = None
         response.raise_for_status()
         data = response.json()
         audio_bytes = base64.b64decode(data["audio_base64"], validate=True)
         out_wav_path.parent.mkdir(parents=True, exist_ok=True)
         out_wav_path.write_bytes(audio_bytes)
+
+    async def _accepts(self, field: str) -> bool:
+        """Whether the engine's capabilities list `field`. True when that cannot be known (no
+        capabilities endpoint, no answer, no parameter list); only a real list is remembered.
+        """
+        if self._fields is None:
+            if not self.can_describe:
+                return True
+            try:
+                data = await self._capabilities()
+                names = frozenset(p["name"] for p in data["parameters"])
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                logger.warning(
+                    "cannot read what the speech engine at %s accepts (%s: %s)",
+                    self._config.base_url,
+                    type(exc).__name__,
+                    exc,
+                )
+                return True
+            self._fields = names
+        return field in self._fields
+
+    async def _capabilities(self) -> dict[str, Any]:
+        response = await self._http.get(self._config.capabilities_endpoint)
+        response.raise_for_status()
+        data: dict[str, Any] = response.json()
+        return data
+
+    @property
+    def can_describe(self) -> bool:
+        return bool(self._config.capabilities_endpoint)
+
+    async def describe(self) -> dict[str, Any]:
+        """What this engine says it accepts (tts-serve's `GET /capabilities`), for the Admin app to
+        build its settings controls from. The fields the brain fills in itself (the text, the
+        reference clip and its transcript, the language) are left out."""
+        data = await self._capabilities()
+        reference = data.get("reference_audio") or {}
+        return {
+            "engine": data.get("engine"),
+            "model": data.get("model"),
+            "clones": bool(reference) and not reference.get("unsupported"),
+            "reference_note": reference.get("note"),
+            "parameters": [
+                {
+                    k: p.get(k)
+                    for k in (
+                        "name",
+                        "type",
+                        "description",
+                        "default",
+                        "enum",
+                        "min",
+                        "max",
+                        "step",
+                        "required",
+                        "group",
+                        "advanced",
+                        "item_labels",
+                    )
+                }
+                for p in data.get("parameters", [])
+                if isinstance(p, dict) and p.get("name") not in _BRAIN_FIELDS
+            ],
+        }
 
     async def health_check(self) -> bool:
         try:

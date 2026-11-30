@@ -38,13 +38,15 @@ from typing import Any
 
 import yaml
 
+from brain.constants import KILOBYTE
+
 logger = logging.getLogger("deskmate.skills.agentskills")
 
 MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 MAX_COMPATIBILITY_LENGTH = 500
 MAX_SKILL_MD_BYTES = (
-    256 * 1024
+    256 * KILOBYTE
 )  # a SKILL.md bigger than this is not a skill, it is a payload
 NAMESPACE = "deskmate."
 TRACKS = ("script", "tool", "agent")
@@ -204,7 +206,7 @@ def load_skill_dir(path: Path) -> AgentSkill:
         raise SkillParseError(f"no SKILL.md in {path}")
     if md.stat().st_size > MAX_SKILL_MD_BYTES:
         raise SkillParseError(
-            f"SKILL.md is larger than {MAX_SKILL_MD_BYTES // 1024} KiB"
+            f"SKILL.md is larger than {MAX_SKILL_MD_BYTES // KILOBYTE} KiB"
         )
     return parse_skill_md(
         md.read_text(encoding="utf-8"), dirname=path.name, path=path

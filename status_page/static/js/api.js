@@ -66,3 +66,31 @@ export async function write(method, url, body) {
     throw new ApiError(reason(data, response.status), response.status);
   return /** @type {T} */ (data);
 }
+
+/**
+ * A POST whose answer is a file (audio), not JSON: the same guard headers as `write`.
+ * @param {string} url
+ * @param {unknown} body
+ * @returns {Promise<{ blob: Blob, engine: string }>}
+ */
+export async function writeForBlob(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Deskmate-Admin": "1" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    /** @type {unknown} */
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      /* an empty or non-JSON answer */
+    }
+    throw new ApiError(reason(data, response.status), response.status);
+  }
+  return {
+    blob: await response.blob(),
+    engine: response.headers.get("X-Voice-Engine") ?? "",
+  };
+}

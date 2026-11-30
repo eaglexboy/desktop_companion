@@ -1,6 +1,6 @@
 # Architecture Decision Record: Loadable Personality Profiles
 
-* **Status:** Proposed.
+* **Status:** Accepted and implemented (see section 6 for where the implementation differs from this text).
 * **Date:** 2026-11-02
 * **Deciders:** Architecture & Core Engineering Team
 * **Related:** [ADR_LOOK_HISTORY.md](ADR_LOOK_HISTORY.md) (publish, rebuild from `LookSpec`), [ADR_AUTONOMOUS_VOICE_SELECTION.md](ADR_AUTONOMOUS_VOICE_SELECTION.md) (`agent_state` voice keys, pinning), [ADR_GENERATED_BODIES.md](ADR_GENERATED_BODIES.md), [ADR_SKILLS_AND_AGENT_ORCHESTRATION.md](ADR_SKILLS_AND_AGENT_ORCHESTRATION.md) (invariant 11, read-only status page), [SPEC_BRAIN.md](SPEC_BRAIN.md), [SPEC_BLENDER.md](SPEC_BLENDER.md)
@@ -33,7 +33,7 @@ A **personality profile** is a named bundle of the things that make a character.
 
 1. **Body.** A reference to the body plus the `LookSpec` it was last wearing: either a catalog/`generated:` template with its wardrobe and palette, or an imported model in `assets/custom_templates/`. The spec is stored in the profile, so loading never depends on what `manifest.json` currently holds.
 2. **Traits and name.** The full trait vector (`traits` table contents) and the identity name.
-3. **Voice.** A TTS reference: the voice sample (and optional transcript) plus engine `params` (for example a Pocket `seed`). The sample file is copied into the profile directory, so a profile is self-contained and survives edits to `voices_dir`.
+3. **Voice.** A TTS reference: the voice sample (and optional transcript, up to 4,000 characters, shown on the page as the *reference audio transcript*) plus engine `params` (for example a Pocket `seed`). The sample file is copied into the profile directory, so a profile is self-contained and survives edits to `voices_dir`.
 4. **Private memory.** The notes this character holds about its own experiences and its relationship with the user, capped at 200 like the existing memory notes.
 5. **Memory mode.** `separate` (default) or `shared` (section 2.2).
 
@@ -72,6 +72,8 @@ Profiles are files, not rows, so one can be copied, backed up or shared as a fol
   "created_at": 1730500000.0,
   "saved_at": 1730500000.0,
   "identity_name": "Mascot",
+  "persona": "You are a cheerful mascot who ...",
+  "look_lock": "auto",
   "traits": { "formality": 40, "extraversion": 85, "humor": 70 },
   "memory": { "mode": "separate", "notes": [ { "ts": 1730500000.0, "note": "..." } ] },
   "body": {
@@ -174,5 +176,82 @@ Nothing changes until the user creates a profile. With `active_personality` unse
 
 1. **Tagging reliability.** How often does the local model misclassify `user` vs `self`? Measure on real reflection output with the first profile before relying on it; if poor, fall back to tagging only by explicit user instruction ("remember this for everyone") and defaulting everything else to `self`.
 2. **Voice engines that cannot clone.** A profile whose only voice is a sample, on a setup with no cloning engine, falls back silently. Should load refuse, or warn in the greeting?
-3. **Sharing profiles.** The folder format makes export easy; whether to ship an import/export command (and what to strip, for example the voice sample and private memories) is out of scope here.
+3. **Sharing profiles.** Answered: see "Export and import" below.
 4. **Shared mode and one-way visibility.** Visibility is mutual (both profiles `shared`). A one-way "this persona may read that one" is not supported; revisit only if a real case appears.
+
+## 6. Implementation notes
+
+Built as written, with these differences and additions.
+
+* **The Admin page edits.** Section 2.7 had a read-only tab. The Admin app now has a **Personalities** page (Companion group) that lists, adds, edits, deletes and loads profiles, so it is a writing page (`/api/personalities`, an entry in `WRITE_PREFIXES`) and invariant 11 of the skills ADR is no longer true for it. The brain still owns every write; the page relays. Editing the *active* personality also changes the live character, because the live state is what is saved next. The look itself is shown, not edited (it is whatever the character last wore), but the **body** (the model) can be chosen: the Identity card lists the built-in templates and the installed models, and the choice keeps the colours, outfit and accessories. For the active personality it is made now (a background build, about half a minute, refused while another build or a load is running); for another it is saved into the profile and worn when it is loaded (its saved picture is dropped, since it shows the old body). It is the owner's choice, so it is made whatever the personality's look policy says. A voice sample is uploaded as base64 JSON (up to 8 MB, checked to be a WAV of at most 60 s) and is the one body that may exceed 16 KB.
+* **A profile may have no body or no voice.** `body.look_spec` null means "keep the look that is on"; a profile with no `voice` leaves autonomous voice selection alone, but it still speaks without the reference clip set for an engine in `config.toml` (see Voice below). "Add an empty one" on the page makes such a profile (neutral traits, no memories); "Save the companion as this" is `create_personality`.
+* **Names are unique** (case-insensitive) because the tools find a profile by name.
+* **Loading with nothing active.** Loading while no personality is active has nothing to snapshot, so what the unsaved companion earned (its trait drift) is replaced; the reply says so. The user tier is never touched.
+* **Deleting the active personality** drops its live private notes and puts the configured voice back; the companion carries on as it is, with no active personality.
+* **Tools** are skills: `load_personality`, `list_personalities`, `save_personality`, `create_personality`. A load validates at once (the profile reads, the sample and template exist, the look validates against the catalogs), answers immediately and finishes in the background; the greeting is written by the model with the new character's prompt, with a fixed line as the fallback.
+* **No sample means no clone.** While a personality is active it speaks with its own sample or, with none, with the engine's own voice: the clip configured for an engine belongs to the companion when no personality is active, and is not used under a personality that has no sample of its own. This is automatic (there is no setting for it). The page's "Preview without the sample" box lets you compare with and without a sample you have saved.
+* **Voice.** The override is applied inside `TTSServeBackend`: an engine that can clone (`cloning`, or its own `voice_sample`) sends the personality's sample, transcript and params (the transcript only to an engine whose capabilities list `reference_text`); one with seed voices takes only the `seed`; any other keeps its voice. The sample beats a seed, as for the configured voice.
+* **Engine order, per-engine settings and a preview.** `voice.engines` is the personality's preference order of speech engines (`[voice.tts.remote.<name>]` instances; empty follows `config.toml`'s `priority`, and an engine it does not list follows the listed ones). The first engine that speaks the language of the turn and answers is used, then the next; Piper is always the last resort. `voice.engine_params` holds **each engine's own settings** (a preset `voice`, a `seed`...), because a setting chosen for one engine means nothing to another and a Spanish engine rejects an English preset; an engine receives only its own, plus the sample. `voice.params` remains for settings shared by all engines, of which only a seed is used. The Voice section lists the engines with up/down arrows and a **Settings** panel per engine, built from what the engine advertises on its `capabilities_endpoint` (tts-serve's `GET /capabilities`: a list of values becomes a drop-down, an integer a number box with its range, and so on; the brain's own fields, text, sample and language, are left out; an engine with no discovery gets a JSON box). `GET /personalities/engines` lists the engines and `GET /personalities/engines/<name>/settings` relays one engine's description. **Play preview** (`POST /personalities/voice/preview`) speaks a line with the draft: the saved sample plus the order, settings and sample text as typed, for one chosen engine or following the order. A named engine is the only one asked, so its failure is shown instead of being covered by a fallback. The preview changes nothing: no saved file, no live override (it uses a per-request override), and a named engine's failure starts no cooldown. It plays in the browser, not on the companion. "Preview without the sample" compares with and without a saved sample. A profile saved when one engine could be pinned (`voice.engine`) still reads: that engine becomes the first of the order and the settings shared with it become its own. **Languages** are decided per engine, not per voice: each engine declares its `languages`, the pool picks engines for the turn's language, and a cloning engine speaks any language in the personality's sample voice.
+* **Reflection** only asks for tiers while a personality is active; with none active it is byte-for-byte the old prompt and notes all go to the user tier. `remember` (the skill) and the look-change notes still write to the user tier.
+* **Events** also include `personality.deleted`. `GET /health` reports `active_personality`.
+* **Not done:** the thumbnail is a copy of the look picture when one exists (a freshly built look gets its picture a moment later, so it appears on the next save); one-way shared visibility and export/import (open questions 3 and 4) are untouched.
+
+
+## Persona (who it is and how it talks)
+
+A profile may carry `persona`: free text, up to 2000 characters, written by the user ("You are a French
+butler who answers in a very polite manner and sometimes mixes in French words..."). It is part of the
+live character like the name: saved from the live state, replaced on a load (an empty one clears the
+previous character's), and applied at once when the active personality is edited. `build_system_prompt`
+uses it as the opening character text (adding "Your name is <name>." if the text does not mention the name), stating that where it says how the companion
+speaks it wins over the general style, while the spoken-aloud rules and the reply language still apply.
+When it is empty the default text (`DEFAULT_PERSONA`, "You are {name}, a desktop companion ...") is used with the companion's own name filled in; the page shows that default in the box and
+stores nothing while it is unchanged. It is stored in the
+`identity` table of `state.db` next to the name. Older profiles without it load with an empty persona.
+
+## Look policy (`look_lock`)
+
+Each personality carries `look_lock`: `auto` (the default: an imported model is kept and a generated look
+may change, as in [ADR_IMPORTED_LOOK_LOCK.md](ADR_IMPORTED_LOOK_LOCK.md)), `locked` (the companion never
+changes its look, generated or imported, and declines a request to), `accessories` (a partial lock: it may
+add or remove accessories but never the body, outfit, footwear, colours, surface or proportions), or `unlocked` (it may always change
+it, even an imported model). It is live state in `agent_state.look_policy` (no entry means `auto`), saved
+with the character, restored by a load and applied at once when the active personality is edited. The
+user's words ("you can change your look") still free a locked look, which sets the policy back to `auto`
+(the next snapshot saves that). With `accessories` the designer is told so, and whatever it returns is cut down to its `accessories` part
+(so an autonomous redesign obeys it too); a request to become another model is declined. A numbered "go back to version N" and the Build page are the user acting
+directly and are not blocked. Without a policy, an unlock given in conversation covers only the model it
+was given for and is forgotten when the look changes, so a personality that wears an imported model is
+locked again after a swap; `unlocked` is how to keep it free.
+
+## First start (what a new instance has)
+
+No profile is created by the installer, and `<deploy_dir>/personalities/` does not exist until the first
+one is saved. A fresh instance has no active personality: the companion is the running character, named by
+`[personality] identity_name` (default "Deskmate"), with the built-in character text
+(`DEFAULT_PERSONA` in `brain/personality/prompts.py`) and the traits and mood in `state.db`. It is
+complete as it is; saving it as a personality is how to keep a copy before switching to another. Ready-made
+sample personalities (for example a French butler) that a new user could load or delete are a possible
+addition and are not built; if added they would be sample files shipped with the repo, not created at
+install.
+
+## Export and import
+
+A personality can be exported to a file and imported as a **clone** (`brain/personality/package.py`).
+
+* **What the file carries:** the name in the list, what it calls itself, the written character text, the temperament values, its language levels, when it has one the reference voice (the WAV, its file name and what it says), and the **body**: the base model it wears (with its colours), its picture, the model's files and the animations refitted to it. It is a zip with `personality.json`, `voice/reference.wav`, `thumbnail.png` and the model files under `model/`.
+* **Which model files** (`brain/personality/model_files.py`): the base model of the personality's look and the files beside it (face, rig, capabilities, settings, credits). A model the program builds itself has no files. Left out, and said so under the editor and again on import: a model whose recorded licence forbids passing it on ("personal use", "do not share"), a `.blend` model (it can hold scripts), and files over 96 MB together. A model with no recorded licence is included with a note to check it.
+* **Animations of a converted model:** a model converted from another rig plays only the copies of the animation packs refitted to it, so those travel with it (a pack whose recorded licence forbids it is left out; packs with no recorded licence are named for the owner to check). An import adds them with the model, or to an identical installed model that lacks them. Installed packs that still have no copy are then made in the background (`brain/personality/animations.py`; it needs Blender), and the same can be started later from the editor (**Make animations**, `POST /personalities/<id>/animations`). While they are being made the personality cannot be loaded; a companion already wearing the model is built again afterwards. Without Blender or a fitting pack the personality is still imported and the page says what is missing.
+* **What it leaves out:** the private notes, the look policy, the speech engines and their settings, the **outfits and accessories** (the page cannot choose accessories, so they are the importer's to have) and the **shared animation packs** (a model that was not converted plays those, so the importer supplies them). The engines depend on what is installed on the machine that imports it. The active personality is exported as it is now, not as it was last saved.
+* **Importing:** the Personalities page reads the file and shows what it would make, including whether the model is already installed, comes with the file or is not to be had (`POST /personalities/import/inspect`, which writes nothing), asks for a name (one that is free is suggested) and for the **speech engines in order of preference**, then creates a new personality with a new id (`POST /personalities/import`) wearing that look. A model that is not installed is installed; **an installed model is never replaced or mixed** with the file's. If the model cannot be had, it keeps the current look until one is chosen. An engine that is not set up here is refused and nothing is created.
+* **Safety:** only the known entries are ever read, each up to its own limit (64 KB of text, 8 MB of voice, checked to be a WAV of at most 60 s, 2 MB of picture, 96 MB of model files). A model file is accepted only under the model folders, with the name of the model the look wears and a model or settings suffix (or is a refitted animation of that model); anything else listed refuses the whole file, and unlisted entries are ignored. A file that is not a personality is refused with a plain reason.
+* **Routes:** `GET /personalities/<id>/export`, relayed by the Admin app as `/api/personalities/<id>/export`; the import routes are writes.
+
+## Language levels
+
+A personality carries its own language levels (`language` in the profile; the Voice section's **Languages**): a **home language**, a general **fluency** in languages that are not its home, a **fluency per language**, and **code-switching** (how much it mixes languages). They are the same fields as the character card on the Language page (ADR_MULTI_LANGUAGE_CHAT 2.6), which this fulfils: "a profile file will carry the same keys".
+
+* **Each field is optional.** A field left empty follows the Language page, so a character only says what is different about it (a French butler might set a low fluency and some code-switching and nothing else). The per-language levels are added to the page's and win where both name a language.
+* **When they apply.** The active personality's levels replace the page's settings at once: on a load, on an edit of the active one, and after a restart. Deleting the active personality, or loading one with none, puts the page's back. The page's own settings file is never written for this.
+* **What they do** is unchanged from the multi-language ADR: below the native level a language is spoken with the home accent, very low fluency answers mostly in the home language, code-switching 0 keeps one language per reply and from 50 it switches on its own. Detection (window, margin, thresholds) stays global.
+* **Export and import** carry them (they are about the character, not the machine).

@@ -25,6 +25,7 @@ from brain.appearance.manifest import append_version, save_manifest
 from brain.config import Settings
 from brain.ipc.server import PROTOCOL_VERSION
 from brain.main import app, build_app_state
+from brain.voice.stt import Transcript
 from brain.voice.tts import TTSBackend, TTSCapabilities
 
 HAS_RHUBARB = shutil.which("rhubarb") is not None
@@ -246,6 +247,35 @@ def test_a_plain_request_to_become_an_installed_model_gets_the_changes_own_reply
     assert asked == ["Change to mech Mike model"]
     assert "Switching to mech mike. Give me a minute to change." in texts
     assert "I don't have a model called mech Mike." not in texts
+
+
+def test_asking_for_a_transcript_of_a_path_transcribes_that_file(
+    client, monkeypatch, tmp_path
+):
+    """The model sent no skill call: the path is read from the user's words."""
+    c, state = client
+    audio = tmp_path / "My Talk.wav"
+    audio.write_bytes(b"x")
+
+    async def transcribe(path, *, language=None):
+        return "local", Transcript("the quick brown fox")
+
+    monkeypatch.setattr(
+        state.streaming_stt.coordinator, "transcribe", transcribe
+    )
+    c.post(
+        "/chat",
+        json={"text": f"Transcribe audio file {audio}", "speak": False},
+    )
+    saved = tmp_path / "My Talk.wav.transcript.txt"
+    texts: list[str] = []
+    for _ in range(100):
+        texts = [row["text"] for row in state.store.pending_interactions()]
+        if any("the quick brown fox" in t for t in texts):
+            break
+        time.sleep(0.05)
+    assert saved.read_text() == "the quick brown fox\n"
+    assert any("the quick brown fox" in t for t in texts)
 
 
 def test_a_reply_that_says_it_is_switching_but_sends_no_action_makes_the_change(
@@ -1961,3 +1991,50 @@ async def test_users_message_is_tagged_with_what_it_is_written_in_not_the_pin(
     ).fetchall()
     users = [r["language"] for r in rows if r["role"] == "user"]
     assert users == ["en", "es-mx"]
+
+
+async def test_the_return_greeting_is_written_by_the_character_and_remembered(
+    client, monkeypatch
+):
+    from brain.presence.desktop_bridge import PresenceState
+
+    _c, state = client
+    state.store.set_persona("You are a French butler.")
+    prompts: list[list[dict]] = []
+
+    async def fake_chat(messages, **_kw):
+        prompts.append(messages)
+        return "stub", f"Bonsoir, Monsieur {len(prompts)}."
+
+    monkeypatch.setattr(state.local_pool, "chat", fake_chat)
+    _g, spoken = await _transition(
+        state, PresenceState.AWAY, PresenceState.ACTIVE, monkeypatch
+    )
+    assert spoken == ["Bonsoir, Monsieur 1."]
+    assert "French butler" in prompts[0][0]["content"]
+    assert "earlier returns" not in prompts[0][1]["content"]
+
+    # the next return is told what was said before, so it does not repeat it
+    state.store.set_agent_state("last_greeting_timestamp", None)
+    _g, spoken = await _transition(
+        state, PresenceState.AWAY, PresenceState.ACTIVE, monkeypatch
+    )
+    assert spoken == ["Bonsoir, Monsieur 2."]
+    assert '"Bonsoir, Monsieur 1."' in prompts[1][1]["content"]
+
+
+async def test_the_return_greeting_falls_back_to_the_fixed_line(
+    client, monkeypatch
+):
+    from brain.presence.desktop_bridge import PresenceState
+
+    _c, state = client
+
+    async def broken_chat(*_a, **_kw):
+        raise RuntimeError("model is down")
+
+    monkeypatch.setattr(state.local_pool, "chat", broken_chat)
+    _g, spoken = await _transition(
+        state, PresenceState.AWAY, PresenceState.ACTIVE, monkeypatch
+    )
+    assert len(spoken) == 1 and spoken[0]  # one of the fixed lines

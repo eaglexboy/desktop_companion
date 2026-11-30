@@ -5,6 +5,9 @@ Description=Deskmate Admin app and status page (read-only except the Build page,
 
 [Service]
 Type=simple
+# Secrets that config.toml refers to as env:NAME (the resource-sidecar tokens). The brain's
+# unit loads the same file, so each value is set once.
+EnvironmentFile=-%h/.config/deskmate/status.env
 # Same placeholders as deskmate-brain.service (substituted by deploy/install.sh).
 WorkingDirectory=@REPO_ROOT@
 ExecStart=@VENV_PYTHON@ -m status_page.app

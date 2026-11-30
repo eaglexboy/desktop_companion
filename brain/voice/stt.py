@@ -51,8 +51,9 @@ class STTBackend(ABC):
     async def transcribe(
         self, wav_path: Path, *, language: str | None = None
     ) -> Transcript:
-        """Transcribe the audio at `wav_path`. `language` is an optional hint
-        (pinned mode); without one the backend detects. Raises on failure."""
+        """Transcribe the audio at `wav_path` (a mic WAV, or any audio file).
+        `language` is an optional hint (pinned mode); without one the backend
+        detects. Raises on failure."""
 
     async def health_check(self) -> bool:
         return True
@@ -148,6 +149,11 @@ class StreamingSTT:
         self._silence_threshold_s = silence_threshold_ms / 1000.0
         self._clock = clock
         self._streams: dict[str, _StreamState] = {}
+
+    @property
+    def coordinator(self) -> STTCoordinator:
+        """The recognizer behind the stream, also used for whole files."""
+        return self._coordinator
 
     def start_stream(self, stream_id: str, *, sample_rate: int = 16000) -> None:
         self._streams[stream_id] = _StreamState(

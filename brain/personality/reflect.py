@@ -51,6 +51,17 @@ _MAX_TRAIT_DELTA = 5.0
 _MAX_MOOD_DELTA = 20.0
 _MAX_MEMORY_NOTES_PER_PASS = 5
 
+_NOTES_PLAIN = '"memory_notes": ["<short factual note about the user or the interaction>", ...]'
+# While a personality is loaded each note says whose it is (ADR_PERSONALITY_PROFILES 2.2).
+_NOTES_TIERED = (
+    '"memory_notes": [{"tier": "user" or "self", "note": "<short note>"}, ...]'
+)
+_TIER_RULES = (
+    'Use tier "user" only for a plain fact about the user that any character should know '
+    '(their name, projects, preferences, hardware). Use tier "self" for everything else: '
+    'in-jokes, opinions, shared history, how you feel about the user. When unsure, use "self".\n'
+)
+
 _REFLECTION_PROMPT_TEMPLATE = """\
 You are the reflection process behind a desktop companion agent's evolving \
 personality. Below is a transcript of its most recent interactions with the \
@@ -65,9 +76,9 @@ don't want to adjust:
 {{
   "trait_deltas": {{"<trait_name>": <float between -5 and 5>, ...}},
   "mood_deltas": {{"<mood_name>": <float between -20 and 20>, ...}},
-  "memory_notes": ["<short factual note about the user or the interaction>", ...]
+  {notes_shape}
 }}
-{note_language_line}
+{tier_rules}{note_language_line}
 Transcript:
 {transcript}
 """
@@ -91,8 +102,15 @@ async def run_reflection(
     store: PersonalityStore,
     local_pool: LLMPool,
     note_language: str | None = None,
+    *,
+    tiered: bool = False,
 ) -> ReflectionResult:
-    """Run one reflection pass over pending interactions."""
+    """Run one reflection pass over pending interactions. With `tiered` (a
+    personality is loaded) each note is classified `user` or `self`: user facts
+    go to the shared tier, the rest to the personality's own, and anything unclear
+    is the personality's own, because a wrong `self` costs one repeated sentence
+    while a wrong `user` leaks a private memory.
+    """
     pending = store.pending_interactions()
     if not pending:
         return _NO_OP_RESULT
@@ -109,6 +127,8 @@ async def run_reflection(
     )
     prompt = _REFLECTION_PROMPT_TEMPLATE.format(
         note_language_line=note_language_line,
+        notes_shape=_NOTES_TIERED if tiered else _NOTES_PLAIN,
+        tier_rules=_TIER_RULES if tiered else "",
         trait_names=", ".join(TRAIT_NAMES),
         mood_names=", ".join(MOOD_NAMES),
         transcript=_format_transcript(pending),
@@ -136,9 +156,17 @@ async def run_reflection(
         for name, delta in verdict.get("mood_deltas", {}).items()
         if name in MOOD_NAMES
     }
-    memory_notes = [str(n) for n in verdict.get("memory_notes", [])][
-        :_MAX_MEMORY_NOTES_PER_PASS
-    ]
+    memory_notes: list[str] = []
+    note_tiers: list[str] = []
+    for item in verdict.get("memory_notes", [])[:_MAX_MEMORY_NOTES_PER_PASS]:
+        if isinstance(item, dict):
+            text, tier = str(item.get("note", "")).strip(), item.get("tier")
+        else:
+            text, tier = str(item).strip(), None
+        if not text:
+            continue
+        memory_notes.append(text)
+        note_tiers.append("user" if tiered and tier == "user" else "self")
 
     if trait_deltas:
         store.adjust_traits(trait_deltas, cause="reflection")
@@ -153,9 +181,14 @@ async def run_reflection(
             "interactions_reviewed": len(pending),
         },
     )
-    for note in memory_notes:
-        store.add_memory_note(note)
+    for note, tier in zip(memory_notes, note_tiers):
+        if tiered and tier == "self":
+            store.add_self_note(note)
+        else:
+            store.add_memory_note(note)
     store.prune_memory_notes()
+    if tiered:
+        store.prune_self_notes()
     store.mark_reflected([row["id"] for row in pending])
 
     logger.info(

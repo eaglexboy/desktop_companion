@@ -7,6 +7,7 @@ export const TABS = [
   "resources",
   "thinking",
   "skills",
+  "personalities",
   "language",
   "timeline",
   "looks",

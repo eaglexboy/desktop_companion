@@ -10,6 +10,11 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
+# Secrets that config.toml refers to as env:NAME live in this one file, shared
+# with the Admin app, so each is set once. The brain validates the whole config
+# (including [status.*]), so it needs the same variables even though only the
+# Admin app uses the resource tokens.
+EnvironmentFile=-%h/.config/deskmate/status.env
 # Two placeholders, both substituted by deploy/install.sh at install time:
 #   @REPO_ROOT@    -- the git working tree.
 #   @VENV_PYTHON@  -- the venv's python3, resolved from the real

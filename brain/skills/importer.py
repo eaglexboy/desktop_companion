@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from brain.constants import MEGABYTE
 from brain.skills.agentskills import AgentSkill, SkillParseError, load_skill_dir
 from brain.skills.safety import (
     Finding,
@@ -46,7 +47,7 @@ from brain.skills.safety import (
     scan_skill,
 )
 
-MAX_PACKAGE_BYTES = 20 * 1024 * 1024
+MAX_PACKAGE_BYTES = 20 * MEGABYTE
 GIT_TIMEOUT_S = 180
 _SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
@@ -172,7 +173,7 @@ def install(
         return r
     if _package_size(skill_dir) > MAX_PACKAGE_BYTES:
         r.messages.append(
-            f"refused: package is larger than {MAX_PACKAGE_BYTES // (1024 * 1024)} MiB"
+            f"refused: package is larger than {MAX_PACKAGE_BYTES // MEGABYTE} MiB"
         )
         return r
 

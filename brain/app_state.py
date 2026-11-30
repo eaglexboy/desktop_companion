@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from brain.appearance.preview import PreviewStore
 from brain.config import (
@@ -14,6 +15,7 @@ from brain.evolution import AvatarEvolution
 from brain.ipc.server import OverlayHub
 from brain.language import TurnLanguage
 from brain.llm_pool import LLMPool
+from brain.personality.manager import PersonalityManager
 from brain.personality.state import PersonalityStore
 from brain.presence.desktop_bridge import DesktopPresenceBridge
 from brain.presence.placement import (
@@ -48,6 +50,7 @@ class AppState:
     skills: SkillRegistry
     skill_state: SkillStateStore
     language: TurnLanguage
+    personalities: PersonalityManager
     interaction_active: bool = False
     # Last window/screen telemetry from the sensing adapter, kept so a
     # (re)connecting overlay can be placed immediately instead of waiting
@@ -58,6 +61,11 @@ class AppState:
     # (text, created_at) of a return greeting that found no overlay connected;
     # delivered when one connects, unless it has gone stale.
     pending_greeting: tuple[str, float] | None = None
+    # Jobs a skill queued to run once the current reply has been delivered:
+    # (kind, requested name, resolved file or None).
+    after_reply: list[tuple[str, str, Path | None]] = field(
+        default_factory=list
+    )
     # Throwaway builds for the Build page's Preview button (never published).
     # (language, notice kind) pairs already announced this run.
     language_notices: set[tuple[str, str]] = field(default_factory=set)

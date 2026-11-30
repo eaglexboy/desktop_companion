@@ -150,6 +150,19 @@ def rank_memory_notes(
     return sorted(notes, key=lambda n: -len(_tokenize(n.note) & turn_tokens))
 
 
+# The character text a companion has when the user has written none; "{name}" is
+# the companion's own name. The page shows it filled in, in the description box,
+# and stores nothing while it is left unchanged.
+DEFAULT_PERSONA = (
+    "You are {name}, a desktop companion that lives on the user's screen. "
+    "Stay in character; keep replies short and conversational unless asked for depth."
+)
+
+
+def default_persona(name: str) -> str:
+    return DEFAULT_PERSONA.replace("{name}", name)
+
+
 def build_system_prompt(
     *,
     agent_name: str,
@@ -160,14 +173,18 @@ def build_system_prompt(
     skills_block: str = "",
     language: str = "en",
     language_notes: list[str] | None = None,
+    persona: str = "",
+    standing_notes: list[str] | None = None,
 ) -> str:
     trait_lines = describe_traits(traits)
     mood_lines = describe_mood(mood)
 
     parts = [
         (
-            f"You are {agent_name}, a desktop companion that lives on the user's screen. "
-            "Stay in character; keep replies short and conversational unless asked for depth."
+            persona.strip()
+            + ("" if agent_name in persona else f" Your name is {agent_name}.")
+            if persona.strip()
+            else default_persona(agent_name)
         ),
         # Written in English whatever the reply language: instructions are
         # followed most reliably in the language models are tuned on.
@@ -185,6 +202,13 @@ def build_system_prompt(
             "*clears throat*. Never describe actions or scenery in asterisks."
         ),
     ]
+    if persona.strip():
+        # The description is already the opening sentence; say outright that it wins over the
+        # generic style, except for what keeps the reply speakable.
+        parts.append(
+            "Follow that description in every reply. Where it says how you speak, it wins over the "
+            "general style above, except for the spoken-aloud rules and the reply language."
+        )
     if language_notes:
         parts.append(" ".join(language_notes))
     if trait_lines:
@@ -204,6 +228,12 @@ def build_system_prompt(
         # wearing Wizard Robe, ...]") -- this module doesn't need to know
         # anything about LookSpec internals.
         parts.append(look_summary)
+    if standing_notes:
+        # What the user asked to be remembered always: in every request, however the turn reads.
+        parts.append(
+            "Standing preferences the user asked you to always remember (follow them every time, "
+            "unless they say otherwise now): " + "; ".join(standing_notes) + "."
+        )
     if memory_notes:
         parts.append(
             "Things you remember about the user: "
