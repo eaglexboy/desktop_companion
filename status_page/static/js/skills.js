@@ -107,7 +107,7 @@ function renderInstalled(sk) {
         (k) => `<tr>
       <td><b>${esc(k.display)}</b>${k.alias ? ` <span class="muted">(${esc(k.alias)})</span>` : ""}<br><span class="muted">${esc(k.id)}</span></td>
       <td>${esc(k.description)}</td><td>${tier(k)}</td><td>${on(k)}</td><td>${origin(k)}</td>
-      <td>${esc(k.license || "unspecified")}</td><td>${notes(k)}</td>
+      <td>${esc(k.license || "unspecified")}</td><td>${notes(k)}<br><button type="button" data-skill-settings="${esc(k.id)}" title="Keys and addresses this skill reads">Settings</button></td>
       <td title="Waits for the agent runtime and sandbox (V2). Enabled skills are not put in the prompt yet."><span class="dot warn" style="display:inline-block"></span> not yet</td></tr>`,
       )
       .join("") +

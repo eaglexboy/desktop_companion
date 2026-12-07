@@ -327,12 +327,12 @@ def test_the_sidecar_serves_samples_only_to_a_known_client(monkeypatch, capsys):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
-        assert resources.fetch_rows(url, good, 5.0) == [
-            {"proc": "llm", "pid": 1, "anon_mb": 5.0}
-        ]
+        served = resources.fetch_samples(url, good, 5.0)
+        assert served["rows"] == [{"proc": "llm", "pid": 1, "anon_mb": 5.0}]
+        assert "system" in served
         for token in (revoked, "", "x"):
             with pytest.raises(urllib.error.HTTPError) as err:
-                resources.fetch_rows(url, token, 5.0)
+                resources.fetch_samples(url, token, 5.0)
             assert err.value.code == 401
         assert "client status-a connected" in capsys.readouterr().out
     finally:
@@ -350,9 +350,52 @@ def test_a_loopback_sidecar_without_clients_needs_no_token(monkeypatch):
     server = agent.make_server(cfg)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        assert resources.fetch_rows(
+        assert resources.fetch_samples(
             f"http://127.0.0.1:{server.server_address[1]}", "", 5.0
         )
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_machine_totals_are_read_from_proc_and_sys(tmp_path):
+    proc = tmp_path / "proc"
+    chip = tmp_path / "hwmon" / "hwmon0"
+    proc.mkdir()
+    chip.mkdir(parents=True)
+
+    def stat(busy, idle):
+        line = f"{busy} 0 0 {idle} 0 0 0 0 0 0"
+        (proc / "stat").write_text(f"cpu  {line}\ncpu0 {line}\nintr 1\n")
+
+    (proc / "cpuinfo").write_text("model name\t: Some CPU @ 3GHz\n")
+    (proc / "meminfo").write_text(
+        "MemTotal: 8192 kB\nMemFree: 2048 kB\nBuffers: 0 kB\nCached: 3072 kB\n"
+        "Shmem: 1024 kB\nSReclaimable: 0 kB\n"
+    )
+    (chip / "name").write_text("coretemp\n")
+    for number, label, value in (
+        (1, "Package id 0", 50000),
+        (2, "Core 0", 41000),
+    ):
+        (chip / f"temp{number}_label").write_text(label)
+        (chip / f"temp{number}_input").write_text(str(value))
+    reader = collect.LinuxSystem(proc, tmp_path / "hwmon")
+
+    stat(100, 100)
+    first = reader.read()
+    assert (
+        first["cpu_pct"] is None and first["core_pct"] == []
+    )  # nothing to compare
+    stat(125, 175)
+    second = reader.read()
+    assert (second["cpu_pct"], second["core_pct"]) == (25.0, [25.0])
+    assert second["cpu_model"] == "Some CPU @ 3GHz"
+    assert second["temps"] == [{"label": "Core 0", "c": 41.0}]
+    assert (
+        second["mem_total_mb"],
+        second["mem_used_mb"],
+        second["mem_cache_mb"],
+        second["mem_free_mb"],
+    ) == (8.0, 4.0, 2.0, 2.0)
+    assert "mem_zfs_mb" not in second

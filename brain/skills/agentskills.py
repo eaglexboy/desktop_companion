@@ -32,6 +32,7 @@ from __future__ import annotations
 import logging
 import re
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,12 @@ from brain.constants import KILOBYTE
 logger = logging.getLogger("deskmate.skills.agentskills")
 
 MAX_NAME_LENGTH = 64
-MAX_DESCRIPTION_LENGTH = 1024
+MAX_DESCRIPTION_LENGTH = (
+    1024  # the standard's limit: what the model and the search index ever see
+)
+# Some skills in the wild write more. Up to this much is accepted (with a warning) because the whole
+# text is scanned for injection like the rest of the skill, and only MAX_DESCRIPTION_LENGTH of it is used.
+LONG_DESCRIPTION_LIMIT = 8192
 MAX_COMPATIBILITY_LENGTH = 500
 MAX_SKILL_MD_BYTES = (
     256 * KILOBYTE
@@ -123,6 +129,23 @@ def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     return front, rest[end.end() :].lstrip("\r\n")
 
 
+def scrub_description(text: str) -> tuple[str, bool]:
+    """The description without invisible characters (control, zero-width, bidirectional and
+    "tag" characters), which can hide instructions from a person reading it. Ordinary line
+    breaks and tabs become spaces. Returns the text and whether anything was removed.
+    """
+    kept = []
+    removed = False
+    for ch in text:
+        if ch in "\n\r\t":
+            kept.append(" ")
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cs", "Cn"):
+            removed = True
+        else:
+            kept.append(ch)
+    return "".join(kept).strip(), removed
+
+
 def parse_skill_md(
     text: str, *, dirname: str | None = None, path: Path | None = None
 ) -> AgentSkill:
@@ -140,10 +163,20 @@ def parse_skill_md(
     if not isinstance(description, str) or not description.strip():
         raise SkillParseError("missing required field: description")
     validate_name(name)
-    description = description.strip()
-    if len(description) > MAX_DESCRIPTION_LENGTH:
+    description, hidden = scrub_description(description)
+    if len(description) > LONG_DESCRIPTION_LIMIT:
         raise SkillParseError(
-            f"description is longer than {MAX_DESCRIPTION_LENGTH} characters"
+            f"description is longer than {LONG_DESCRIPTION_LIMIT} characters"
+        )
+    if len(description) > MAX_DESCRIPTION_LENGTH:
+        warnings.append(
+            f"description is {len(description)} characters (the standard allows "
+            f"{MAX_DESCRIPTION_LENGTH}); it is scanned in full but only its first "
+            "sentence is shown to the model"
+        )
+    if hidden:
+        warnings.append(
+            "invisible characters were removed from the description"
         )
 
     compat = front.get("compatibility", "")
@@ -172,7 +205,9 @@ def parse_skill_md(
         warnings.append(
             "allowed-tools should be space-separated text, not a list"
         )
-    allowed_tools = tuple(str(allowed).split()) if allowed else ()
+    allowed_tools = (
+        tuple(str(allowed).replace(",", " ").split()) if allowed else ()
+    )
 
     if dirname is not None and dirname != name:
         warnings.append(

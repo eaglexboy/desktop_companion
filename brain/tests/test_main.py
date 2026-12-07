@@ -11,8 +11,10 @@ so faking it here would just be a weaker copy of that coverage.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
+import threading
 import time
 import wave
 from pathlib import Path
@@ -20,11 +22,15 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
+from brain import auth
 from brain.appearance.manifest import append_version, save_manifest
 from brain.config import Settings
 from brain.ipc.server import PROTOCOL_VERSION
 from brain.main import app, build_app_state
+from brain.pipeline import _handle_chat_text
+from brain.skills.approval import Question
 from brain.voice.stt import Transcript
 from brain.voice.tts import TTSBackend, TTSCapabilities
 
@@ -104,8 +110,12 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "brain.main.build_app_state", lambda *a, **kw: built_state
     )
-    with TestClient(app) as c:
+    with TestClient(app, headers=_signed(built_state)) as c:
         yield c, built_state
+
+
+def _signed(state) -> dict:
+    return auth.bearer_headers(state.auth_token)
 
 
 def _hello(client_id: str = "desktop_primary") -> dict:
@@ -223,6 +233,228 @@ def test_chat_logs_interactions_to_personality_store(client):
     texts = [row["text"] for row in pending]
     assert "remember this" in texts
     assert "Hello there!" in texts
+
+
+def test_the_model_is_shown_what_earlier_replies_did_not_only_what_they_said(
+    client,
+):
+    c, state = client
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["messages"])
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"say": "ok", "do": []}'}}]
+            },
+        )
+
+    for entry in (
+        state.router._local_pool._entries[0],
+        state.local_pool._entries[0],
+    ):
+        entry.client._http = httpx.AsyncClient(
+            base_url="http://127.0.0.1:11434/v1",
+            transport=httpx.MockTransport(handler),
+        )
+    state.store.log_interaction("user", "count the words in a.txt")
+    state.store.log_interaction(
+        "assistant",
+        "On it!",
+        actions=[{"skill": "start_task", "args": {"goal": "count"}}],
+    )
+    c.post("/chat", json={"text": "and in b.txt?", "speak": False})
+    past = [m for m in seen[0] if m["role"] == "assistant"]
+    assert json.loads(past[0]["content"]) == {
+        "say": "On it!",
+        "do": [{"skill": "start_task", "args": {"goal": "count"}}],
+    }
+    assert all(set(m) == {"role", "content"} for m in seen[0])
+
+
+def test_skills_can_be_looked_at_and_imported_through_the_api(client, tmp_path):
+    import shutil
+
+    from brain.skills.import_session import SkillImporter
+    from brain.tests.test_agentskills import make_skill
+
+    c, state = client
+    repo = tmp_path / "upstream"
+    make_skill(repo, "pdf-tools")
+
+    def fetch(url, into):
+        shutil.copytree(repo, into)
+        return "abc123"
+
+    from brain.main import app
+
+    app.state.skill_importer = SkillImporter(
+        lambda: state.settings.skills_dir, fetch=fetch
+    )
+    try:
+        bad = c.post("/api/skills/import/preview", json={"url": "http://x/y"})
+        assert bad.status_code == 400 and "https" in bad.json()["detail"]
+        found = c.post(
+            "/api/skills/import/preview",
+            json={"url": "https://example.com/o/skills.git"},
+        ).json()
+        assert [s["name"] for s in found["skills"]] == ["pdf-tools"]
+        assert not any(state.settings.skills_dir.glob("*/*"))
+        done = c.post(
+            "/api/skills/import",
+            json={
+                "preview_id": found["preview_id"],
+                "skills": [{"id": "pdf-tools"}],
+            },
+        ).json()
+        assert done["results"][0]["status"] == "installed"
+        installed = c.get("/api/skills").json()["installed"]
+        assert [s["id"] for s in installed] == ["skills/pdf-tools"]
+        assert (
+            installed[0]["enabled"] is False
+        )  # imported skills start disabled
+        gone = c.post(
+            "/api/skills/import",
+            json={"preview_id": "nope", "skills": [{"id": "x"}]},
+        )
+        assert gone.status_code == 400 and "expired" in gone.json()["detail"]
+    finally:
+        app.state.skill_importer.close()
+        del app.state.skill_importer
+
+
+def test_an_update_through_the_api_keeps_a_skill_on_unless_it_now_asks_for_more(
+    client, tmp_path
+):
+    import shutil
+
+    from brain.main import app
+    from brain.skills.import_session import SkillImporter
+    from brain.tests.test_agentskills import make_skill
+
+    c, state = client
+    repo = tmp_path / "upstream"
+    make_skill(repo, "pdf-tools")
+    head = {"sha": "a" * 40}
+
+    def fetch(url, into):
+        shutil.copytree(repo, into)
+        return head["sha"]
+
+    app.state.skill_importer = SkillImporter(
+        lambda: state.settings.skills_dir,
+        fetch=fetch,
+        remote=lambda url: head["sha"],
+    )
+    try:
+        found = c.post(
+            "/api/skills/import/preview",
+            json={"url": "https://example.com/o/skills.git"},
+        ).json()
+        c.post(
+            "/api/skills/import",
+            json={
+                "preview_id": found["preview_id"],
+                "skills": [{"id": "pdf-tools"}],
+            },
+        )
+        skill = "skills/pdf-tools"
+        state.skill_state.put(
+            skill, enabled=True, pinned=True, alias=None, changed_by="test"
+        )
+        head["sha"] = "b" * 40
+        (repo / "pdf-tools" / "notes.md").write_text("more")
+        rows = c.post("/api/skills/updates/check").json()["skills"]
+        assert [(r["id"], r["status"]) for r in rows] == [(skill, "update")]
+        plan = c.post(
+            "/api/skills/updates/preview", json={"skills": [skill]}
+        ).json()
+        done = c.post(
+            "/api/skills/import",
+            json={"preview_id": plan["preview_id"], "skills": [{"id": skill}]},
+        ).json()["results"][0]
+        assert done["status"] == "installed" and not done.get("disabled")
+        kept = state.skill_state.get(skill)
+        assert kept.enabled and kept.pinned  # nothing new was asked for
+        # a version that asks for a tool the old one did not: switched off
+        md = repo / "pdf-tools" / "SKILL.md"
+        md.write_text(
+            md.read_text().replace("---\n#", "allowed-tools: Bash\n---\n#")
+        )
+        head["sha"] = "c" * 40
+        plan = c.post(
+            "/api/skills/updates/preview", json={"skills": [skill]}
+        ).json()
+        done = c.post(
+            "/api/skills/import",
+            json={"preview_id": plan["preview_id"], "skills": [{"id": skill}]},
+        ).json()["results"][0]
+        assert done["status"] == "installed" and done["disabled"] is True
+        assert state.skill_state.get(skill).enabled is False
+        assert state.skill_state.get(skill).pinned is True
+        bad = c.post("/api/skills/updates/preview", json={"skills": ["x/../y"]})
+        assert bad.status_code == 400
+    finally:
+        app.state.skill_importer.close()
+        del app.state.skill_importer
+
+
+def test_a_skills_settings_are_listed_set_and_cleared_without_showing_secrets(
+    client,
+):
+    c, state = client
+    folder = state.settings.skills_dir / "src" / "scraper"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: scraper\ndescription: Scrapes.\n---\n"
+        "Set FIRECRAWL_API_KEY, or FIRECRAWL_API_URL for your own server.\n"
+    )
+    got = c.get("/api/skills/settings", params={"skill": "src/scraper"}).json()
+    rows = {r["name"]: r for r in got["needs"]}
+    assert set(rows) == {"FIRECRAWL_API_KEY", "FIRECRAWL_API_URL"}
+    assert not rows["FIRECRAWL_API_KEY"]["set"]
+    body = {
+        "skill": "src/scraper",
+        "name": "FIRECRAWL_API_URL",
+        "value": "http://localhost:3002",
+    }
+    c.post("/api/skills/settings", json=body)
+    done = c.post(
+        "/api/skills/settings",
+        json={**body, "name": "FIRECRAWL_API_KEY", "value": "fc-secret"},
+    ).json()
+    rows = {r["name"]: r for r in done["needs"]}
+    assert rows["FIRECRAWL_API_URL"]["value"] == "http://localhost:3002"
+    assert (
+        rows["FIRECRAWL_API_KEY"]["set"]
+        and rows["FIRECRAWL_API_KEY"]["value"] == ""
+    )
+    assert "fc-secret" not in json.dumps(done)
+    audit = "".join(
+        p.read_text()
+        for p in state.settings.skill_audit_dir.rglob("*")
+        if p.is_file()
+    )
+    assert "FIRECRAWL_API_KEY" in audit and "fc-secret" not in audit
+    assert (
+        c.post(
+            "/api/skills/settings", json={**body, "name": "PATH"}
+        ).status_code
+        == 400
+    )
+    assert (
+        c.post(
+            "/api/skills/settings", json={**body, "skill": "nope/none"}
+        ).status_code
+        == 404
+    )
+    cleared = c.post(
+        "/api/skills/settings", json={**body, "value": None}
+    ).json()
+    assert not {r["name"]: r for r in cleared["needs"]}["FIRECRAWL_API_URL"][
+        "set"
+    ]
 
 
 def test_a_plain_request_to_become_an_installed_model_gets_the_changes_own_reply(
@@ -863,7 +1095,7 @@ def _chat_with_reply(tmp_path, monkeypatch, reply: str):
         "brain.main.build_app_state", lambda *a, **kw: built_state
     )
     before = max((e["seq"] for e in bus.since(0)), default=0)
-    with TestClient(app) as c:
+    with TestClient(app, headers=_signed(built_state)) as c:
         assert (
             c.post(
                 "/chat", json={"text": "hi there", "speak": False}
@@ -1721,6 +1953,7 @@ async def test_spanish_turn_is_spoken_when_a_spanish_voice_exists(
 
     speech = [p for t, p in sent if t == "speech"]
     assert speech and speech[0]["language"] == "es-mx"
+    assert speech[0]["reply_rtl"] is False
     assert state.tts_pool._local.languages == ["es-mx", "es-mx"]
     assert len([t for t, _ in sent if t == "chat_response"]) == 1  # no notice
 
@@ -2038,3 +2271,322 @@ async def test_the_return_greeting_falls_back_to_the_fixed_line(
         state, PresenceState.AWAY, PresenceState.ACTIVE, monkeypatch
     )
     assert len(spoken) == 1 and spoken[0]  # one of the fixed lines
+
+
+def test_a_changed_token_applies_to_the_running_daemon(client, monkeypatch):
+    c, state = client
+    old = _signed(state)
+    assert c.get("/api/status", headers=old).status_code == 200
+    state.tokens.path.write_text("z" * 40)
+    assert c.get("/api/status", headers=old).status_code == 401
+    assert (
+        c.get("/api/status", headers=auth.bearer_headers("z" * 40)).status_code
+        == 200
+    )
+
+
+def test_a_changed_token_drops_open_sockets(tmp_path, monkeypatch):
+    monkeypatch.setattr(auth, "RECHECK_S", 0.05)
+    built_state = build_app_state(_settings(tmp_path))
+    _wire_fakes(built_state)
+    monkeypatch.setattr(
+        "brain.main.build_app_state", lambda *a, **kw: built_state
+    )
+    with (
+        TestClient(app, headers=_signed(built_state)) as c,
+        c.websocket_connect(
+            "/ws/overlay",
+            headers=_signed(built_state) | {"host": "127.0.0.1:8765"},
+        ) as ws,
+    ):
+        ws.send_json(_hello())
+        assert ws.receive_json()["type"] == "welcome"
+        built_state.tokens.path.write_text("y" * 40)
+        with pytest.raises(WebSocketDisconnect) as closed:
+            for _ in range(50):
+                ws.receive_json()
+        assert closed.value.code == 4401
+
+
+# --- inference capacity (brain/capacity.py) ---------------------------------------
+
+
+def test_the_overlay_tells_the_governor_when_the_user_is_busy(client):
+    c, state = client
+
+    def say(ws, kind, payload):
+        ws.send_json(
+            {"type": kind, "timestamp": time.time(), "payload": payload}
+        )
+
+    with c.websocket_connect(
+        "/ws/overlay", headers={"host": "127.0.0.1:8765"}
+    ) as ws:
+        ws.send_json(_hello())
+        ws.receive_json()
+        say(ws, "interaction_state", {"state": "active", "client_id": "d"})
+        for _ in range(200):
+            if state.capacity.dialogue_active():
+                break
+            time.sleep(0.01)
+        assert c.get("/api/status").json()["capacity"]["dialogue_active"]
+        say(ws, "interaction_state", {"state": "idle", "client_id": "d"})
+        for _ in range(200):
+            if not state.capacity.dialogue_active():
+                break
+            time.sleep(0.01)
+    status = c.get("/api/status").json()["capacity"]
+    assert status["dialogue_active"] is False
+    assert status["backends"]["local"]["agent_slots"] == 0  # one slot: none
+
+
+def test_the_configured_slots_become_the_governors_backends(tmp_path):
+    from brain.capacity import Backend, backends_from
+
+    settings = _settings(
+        tmp_path,
+        llm={
+            "local": {
+                "base_url": "http://127.0.0.1:1/v1",
+                "model": "m",
+                "max_parallel_slots": 4,
+            },
+            "cloud": {
+                "a": {
+                    "provider_type": "openai",
+                    "base_url": "http://x/v1",
+                    "model": "m",
+                    "api_key": "k",
+                    "max_concurrency": 2,
+                    "requests_per_minute": 30,
+                },
+                "off": {
+                    "provider_type": "openai",
+                    "base_url": "http://x/v1",
+                    "model": "m",
+                    "api_key": "k",
+                    "enabled": False,
+                },
+            },
+        },
+    )
+    assert backends_from(settings.llm) == {
+        "local": Backend(4, lend=True),
+        "a": Backend(2, requests_per_minute=30),
+    }
+
+
+# --- skill permissions (brain/skills/approval.py, permissions.py) -----------------
+
+
+def test_a_question_reaches_the_overlay_and_its_click_is_the_answer(client):
+    c, state = client
+    result = {}
+    asking = threading.Thread(
+        target=lambda: result.update(
+            c.post("/api/skills/permissions/test").json()
+        )
+    )
+    asking.start()
+    for _ in range(200):  # asked before any overlay is there to see it
+        if state.approvals.pending():
+            break
+        time.sleep(0.01)
+    with c.websocket_connect(
+        "/ws/overlay", headers={"host": "127.0.0.1:8765"}
+    ) as ws:
+        ws.send_json(_hello())
+        while (message := ws.receive_json())["type"] != (
+            "agent_permission_request"
+        ):
+            pass
+        question = message["payload"]
+        assert question["kind"] == "test" and question["lines"]
+        ws.send_json(
+            {
+                "type": "agent_permission_response",
+                "timestamp": time.time(),
+                "payload": {
+                    "request_id": question["request_id"],
+                    "decision": "allow_once",
+                },
+            }
+        )
+        while (message := ws.receive_json())["type"] != (
+            "agent_permission_resolved"
+        ):
+            pass
+        assert message["payload"]["decision"] == "allow_once"
+        asking.join(timeout=5)
+    assert result == {"decision": "allow_once", "how": "clicked"}
+    assert state.permissions.list() == []  # a test stores nothing
+    logged = "".join(
+        p.read_text() for p in state.settings.skill_audit_dir.glob("*.jsonl")
+    )
+    assert "permission.asked" in logged and "permission.answered" in logged
+
+
+def test_permissions_are_listed_and_forgotten_with_the_token_only(client):
+    c, state = client
+    state.permissions.add(
+        "repo/skill", [("network", "internet")], "fingerprint"
+    )
+    url = "/api/skills/repo/skill/permissions"
+    for method, path in (
+        ("get", "/api/skills/permissions"),
+        ("delete", url),
+        ("post", "/api/skills/permissions/test"),
+    ):
+        anonymous = getattr(c, method)(path, headers={"Authorization": ""})
+        assert anonymous.status_code == 401
+    [listed] = c.get("/api/skills/permissions").json()["permissions"]
+    assert (listed["skill_id"], listed["target"]) == ("repo/skill", "internet")
+    assert c.delete(url).json() == {"skill": "repo/skill", "removed": 1}
+    assert state.permissions.list() == []
+
+
+def test_skill_search_finds_enabled_skills_with_the_token_only(client):
+    c, state = client
+    folder = state.settings.skills_dir / "src" / "pdf-tools"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: pdf-tools\ndescription: Merge PDF files.\n---\nbody\n"
+    )
+    assert (
+        c.get(
+            "/api/skills/search?q=pdf", headers={"Authorization": ""}
+        ).status_code
+        == 401
+    )
+    found = c.get("/api/skills/search?q=merge%20a%20pdf").json()
+    assert found["stubs"] == [
+        {"id": "src/pdf-tools", "stub": "pdf-tools: Merge PDF files."}
+    ]
+    assert found["decision"]["skill_id"] == "src/pdf-tools"
+    assert c.get("/api/skills/search?q=%20").status_code == 400
+    assert c.get("/api/skills/search?q=zebra").json()["stubs"] == []
+
+
+def _last_said(state):
+    return state.store.recent_conversation(10, 60)[-1]
+
+
+def _overlay_text(ws, text):
+    ws.send_json(
+        {
+            "type": "user_text_input",
+            "timestamp": time.time(),
+            "payload": {"text": text, "client_id": "desktop_primary"},
+        }
+    )
+
+
+def _until(ws, kind):
+    while (message := ws.receive_json())["type"] != kind:
+        pass
+    return message["payload"]
+
+
+def test_a_typed_answer_on_the_overlay_answers_the_question(client):
+    c, state = client
+    state.approvals._typed_arm = 0
+    result = {}
+    asking = threading.Thread(
+        target=lambda: result.update(
+            c.post("/api/skills/permissions/test").json()
+        )
+    )
+    with c.websocket_connect(
+        "/ws/overlay", headers={"host": "127.0.0.1:8765"}
+    ) as ws:
+        ws.send_json(_hello())
+        asking.start()
+        _until(ws, "agent_permission_request")
+        # the same word through the HTTP chat is conversation, not an answer
+        c.post("/chat", json={"text": "yes", "speak": False})
+        assert len(state.approvals.pending()) == 1
+        _overlay_text(ws, "Yes.")
+        assert _until(ws, "agent_permission_resolved")["how"] == "typed"
+        asking.join(timeout=5)
+    assert result == {"decision": "allow_once", "how": "typed"}
+
+
+async def test_saying_yes_out_loud_answers_nothing(client):
+    _, state = client
+    waiting = asyncio.create_task(
+        state.approvals.ask(Question("access", "s", "t", ("x",)))
+    )
+    await asyncio.sleep(0)
+    await _handle_chat_text(state, "Yes.", speak=False, heard=("en", 0.9))
+    assert not waiting.done()
+    last = _last_said(state)
+    assert "by voice" in last["content"]
+    state.approvals.close()
+    assert not (await waiting).allowed
+
+
+async def test_telling_the_companion_to_forget_takes_the_permission_back(
+    client,
+):
+    _, state = client
+    state.permissions.add("repo/git", [("network", "internet")], "f")
+    await _handle_chat_text(state, "Forget my permissions for git", speak=False)
+    assert state.permissions.list() == []
+    said = _last_said(state)["content"]
+    assert "repo/git" in said
+    await _handle_chat_text(state, "forget my permissions for git", speak=False)
+    said = _last_said(state)["content"]
+    assert "nothing like that" in said
+    logged = "".join(
+        p.read_text() for p in state.settings.skill_audit_dir.glob("*.jsonl")
+    )
+    assert '"by": "chat"' in logged or '"by":"chat"' in logged
+
+
+def test_the_list_says_what_applies_and_single_permissions_can_go(client):
+    c, state = client
+    state.permissions.add(
+        "repo/skill",
+        [("network", "internet"), ("network", "local")],
+        "stale",
+    )
+    listed = c.get("/api/skills/permissions").json()["permissions"]
+    assert [p["in_force"] for p in listed] == [False, False]
+    assert listed[0]["description"] == "Use the internet (any site)"
+    url = "/api/skills/repo/skill/permissions?tool=network&target=local"
+    assert c.delete(url).json()["removed"] == 1
+    assert [p.target for p in state.permissions.list()] == ["internet"]
+    anonymous = c.delete(
+        "/api/skills/permissions", headers={"Authorization": ""}
+    )
+    assert anonymous.status_code == 401
+    assert c.delete("/api/skills/permissions").json()["removed"] == 1
+    assert state.permissions.list() == []
+
+
+def test_a_long_sentence_is_spoken_in_parts():
+    from brain.pipeline import MAX_SPOKEN_CHARS, split_sentences
+
+    long = "He posted to the newsgroup, " * 20 + "and then wrote his own."
+    parts = split_sentences(long)
+    assert all(len(p) <= MAX_SPOKEN_CHARS for p in parts)
+    assert all(p.endswith(",") for p in parts[:-1])
+    assert " ".join(parts) == long
+    words = split_sentences("word " * 100)
+    assert all(len(p) <= MAX_SPOKEN_CHARS for p in words)
+    assert " ".join(words) == ("word " * 100).strip()
+
+
+async def test_a_right_to_left_reply_is_marked_for_the_bubble(
+    client, monkeypatch
+):
+    _c, state = client
+    state.tts_pool._local_caps = TTSCapabilities(
+        languages=("en", "es-mx", "he")
+    )
+    _wire_fakes(state, chat_reply="שלום לך, מה שלומך היום?")
+    sent, _prompts = await _chat_in_spanish(state, monkeypatch)
+
+    speech = [p for t, p in sent if t == "speech"]
+    assert speech and speech[0]["reply_language"] == "he"
+    assert speech[0]["reply_rtl"] is True

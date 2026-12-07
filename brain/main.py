@@ -24,9 +24,14 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from brain import language_settings
+from brain import auth, language_settings
+from brain.agents import plan as planning
+from brain.agents.loop import Dependencies, skill_available
+from brain.agents.manager import PROGRESS, TaskManager
+from brain.agents.proposal import PlanProposer
+from brain.agents.store import TaskStore
 from brain.app_state import AppState
 from brain.appearance import model_settings
 from brain.appearance.blender_gen import is_build_running
@@ -44,7 +49,9 @@ from brain.background import (
     _mood_broadcast_loop,
     _mood_decay_loop,
     _reflection_loop,
+    _token_loop,
 )
+from brain.capacity import InferenceCapacityGovernor, backends_from
 from brain.config import (
     MOOD_NAMES,
     TRAIT_NAMES,
@@ -57,6 +64,7 @@ from brain.evolution import AvatarEvolution
 from brain.ipc.server import OverlayHub, welcome_config_subset
 from brain.language import TurnLanguage
 from brain.llm_pool import LLMPool, LocalLLMClient
+from brain.messages import set_gender_source, set_interface_language, ui
 from brain.personality.manager import PersonalityManager
 from brain.personality.profiles import ProfileError
 from brain.personality.reflect import run_reflection
@@ -69,6 +77,9 @@ from brain.pipeline import (
     _handle_chat_text,
     _handle_presence_transition,
     _handle_presence_update,
+    say_about_permissions,
+    task_finished,
+    task_notice,
 )
 from brain.presence.desktop_bridge import DesktopPresenceBridge, PresenceState
 from brain.presence.placement import (
@@ -77,15 +88,37 @@ from brain.presence.placement import (
 )
 from brain.router import build_router
 from brain.skills.agentskills import discover as discover_agent_skills
-from brain.skills.builtin import register_builtin
+from brain.skills.agentskills import read_provenance
+from brain.skills.approval import (
+    ALLOW_ONCE,
+    ALWAYS_ALLOW,
+    DENY,
+    REQUEST_EVENT,
+    ApprovalDesk,
+    Question,
+)
+from brain.skills.audit import AuditLog
+from brain.skills.builtin import DELEGATION, register_builtin
+from brain.skills.import_session import ImportRefused, SkillImporter
 from brain.skills.manage import (
     StateChangeError,
     build_views,
     change_state,
+    resolve,
+    set_vetted,
     summarize,
     view_json,
 )
+from brain.skills.needs import needs_json
+from brain.skills.permissions import (
+    PermissionStore,
+    TaskGrant,
+    describe_stored,
+)
 from brain.skills.registry import SkillRegistry
+from brain.skills.runtime import SkillRuntime
+from brain.skills.selection import SelectionError, SkillCatalog
+from brain.skills.skill_env import SkillEnvError, SkillEnvStore
 from brain.skills.state import SkillStateStore
 from brain.voice.lipsync import RhubarbLipSync
 from brain.voice.stt import StreamingSTT, build_stt_coordinator
@@ -129,6 +162,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         local_pool,
         get_presence_state=_get_presence_state,
         on_progress=_on_appearance_progress,
+        get_language=lambda: state_holder["state"].language.autonomous(),
     )
     evolution.wire_tools(router)
 
@@ -144,6 +178,21 @@ def build_app_state(settings: Settings | None = None) -> AppState:
 
     state_holder: dict[str, AppState] = {}
 
+    async def _on_typed_answer(text: str) -> bool:
+        state = state_holder["state"]
+        outcome = state.approvals.answer_typed(text)
+        if outcome == "not_offered":  # said beside the receive loop
+            task = asyncio.create_task(
+                say_about_permissions(
+                    state,
+                    state.language.autonomous(),
+                    ("permission.always_not_offered", {}),
+                )
+            )
+            state.background_tasks.append(task)
+            task.add_done_callback(state.background_tasks.remove)
+        return outcome is not None
+
     async def _on_user_text_input(
         _client_id: str, text: str, heard: tuple | None = None
     ) -> None:
@@ -152,7 +201,10 @@ def build_app_state(settings: Settings | None = None) -> AppState:
     async def _on_interaction_state(
         _client_id: str, interaction_state: str
     ) -> None:
-        state_holder["state"].interaction_active = interaction_state == "active"
+        state = state_holder["state"]
+        state.interaction_active = interaction_state == "active"
+        state.capacity.set_interacting(state.interaction_active)
+        await state.tasks.refresh_presence()
 
     async def _on_asset_swap_result(
         ok: bool, version: int, error: str | None
@@ -171,8 +223,22 @@ def build_app_state(settings: Settings | None = None) -> AppState:
 
     async def _on_speech_finished(_client_id: str, utterance_id: str) -> None:
         logger.debug("speech_finished: %s", utterance_id)
+        state_holder["state"].capacity.speech_finished(utterance_id)
+        await state_holder["state"].tasks.refresh_presence()
 
-    async def _on_overlay_connected(_client_id: str) -> None:
+    async def _on_task_cancel() -> None:
+        state = state_holder["state"]
+        state.capacity.cancel_dedicated()
+        state.tasks.cancel_all()
+
+    async def _on_permission_response(request_id: str, decision: str) -> None:
+        state_holder["state"].approvals.answer(request_id, decision)
+
+    async def _on_overlay_connected(client_id: str) -> None:
+        for question in state_holder["state"].approvals.pending():
+            await hub.send_to(client_id, REQUEST_EVENT, question)
+        if working := state_holder["state"].tasks.progress_now():
+            await hub.send_to(client_id, PROGRESS, working)
         last = state_holder["state"].last_presence
         if last is not None:
             await _broadcast_set_position(state_holder["state"], *last)
@@ -188,7 +254,13 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         on_asset_swap_result=_on_asset_swap_result,
         on_speech_finished=_on_speech_finished,
         on_client_connected=_on_overlay_connected,
+        on_permission_response=_on_permission_response,
+        on_task_cancel=_on_task_cancel,
+        on_typed_answer=_on_typed_answer,
     )
+
+    def _record_permission(event: str, **fields: object) -> None:
+        AuditLog(settings.skill_audit_dir).write(event, **fields)
 
     if settings.presence.dbus_service_name:
 
@@ -220,7 +292,54 @@ def build_app_state(settings: Settings | None = None) -> AppState:
     )
     register_builtin(skills)
 
+    skill_state = SkillStateStore(settings.personality_db_path)
+    permissions = PermissionStore(settings.personality_db_path)
+    approvals = ApprovalDesk(hub.send_to_overlays, _record_permission)
     language = TurnLanguage(language_settings.effective(settings), store, emit)
+    set_interface_language(language.interface)
+    set_gender_source(language.genders)
+
+    def _show_in_new_language() -> None:
+        """Sends connected overlays their text again."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # not serving yet: the welcome will carry it
+            return
+        task = loop.create_task(
+            hub.broadcast("config_update", welcome_config_subset(hub.settings))
+        )
+        interface_updates.add(task)
+        task.add_done_callback(interface_updates.discard)
+
+    interface_updates: set[asyncio.Task] = set()
+    language.on_interface_change = _show_in_new_language
+    capacity = InferenceCapacityGovernor(backends_from(settings.llm))
+    catalog = SkillCatalog(lambda: state_holder["state"].settings, skill_state)
+    # An enabled installed skill is reached through these, so it never depends on which built-in ones are on.
+    skills.keep_on = lambda: (
+        DELEGATION
+        if state_holder["state"].settings.agents.enabled and catalog.enabled()
+        else frozenset()
+    )
+    runtime = SkillRuntime(
+        settings,
+        lambda: state_holder["state"].settings,
+        states=skill_state,
+        permissions=permissions,
+        desk=approvals,
+        audit=AuditLog(settings.skill_audit_dir),
+        skill_env=SkillEnvStore(settings.skill_env_path),
+    )
+    tasks = _build_tasks(
+        settings,
+        state_holder,
+        router,
+        capacity,
+        catalog,
+        runtime,
+        approvals,
+        hub,
+    )
     state = AppState(
         settings=settings,
         store=store,
@@ -236,7 +355,14 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         hub=hub,
         desktop_bridge=desktop_bridge,
         skills=skills,
-        skill_state=SkillStateStore(settings.personality_db_path),
+        skill_state=skill_state,
+        tokens=auth.TokenSource(auth.token_path(settings)),
+        permissions=permissions,
+        approvals=approvals,
+        capacity=capacity,
+        skill_catalog=catalog,
+        skill_runtime=runtime,
+        tasks=tasks,
         language=language,
         personalities=PersonalityManager(
             settings,
@@ -250,7 +376,84 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         ),
     )
     state_holder["state"] = state
+    router.observe_capacity(state.capacity)
     return state
+
+
+def _build_tasks(
+    settings, state_holder, router, capacity, catalog, runtime, approvals, hub
+) -> TaskManager:
+    """The agent task manager, wired to the model, the skills and the user."""
+
+    async def chat(messages, max_tokens, backend):
+        return await router.agent_chat(
+            messages,
+            max_tokens=max_tokens,
+            backend=backend,
+            timeout_s=state_holder["state"].settings.agents.request_timeout_s,
+        )
+
+    routing = router.routing_chat()
+
+    review = planning.reviewer(routing) if routing else None
+
+    def available(ref: str) -> bool:
+        return skill_available(catalog, ref)
+
+    def dependencies(announce) -> Dependencies:
+        current = state_holder["state"].settings
+        return Dependencies(
+            chat=chat,
+            capacity=capacity,
+            catalog=catalog,
+            runtime=runtime,
+            store=task_store,
+            ask=approvals.ask,
+            announce=announce,
+            context_tokens=current.llm.smallest_context_tokens,
+            review=review,
+            reply_tokens=current.agents.reply_tokens,
+            propose=proposer if current.agents.plans else None,
+        )
+
+    task_store = TaskStore(settings.personality_db_path)
+    proposer = PlanProposer(
+        lambda: state_holder["state"].settings.agents,
+        task_store,
+        approvals.ask,
+        available,
+        review,
+    )
+
+    async def finished(task) -> None:
+        await task_finished(state_holder["state"], task)
+
+    async def notice(key: str, values: dict) -> None:
+        await task_notice(state_holder["state"], key, values)
+
+    async def grant_for(request) -> TaskGrant:
+        return await runtime.broker.grant_for_request(
+            request.text,
+            spoken=request.spoken,
+            typed_counts_as_approved=state_holder[
+                "state"
+            ].settings.skills.typed_counts_as_approved,
+        )
+
+    return TaskManager(
+        task_store,
+        lambda: state_holder["state"].settings,
+        dependencies,
+        hub.broadcast,
+        backend=lambda: router.agent_backend(
+            state_holder["state"].settings.agents.backend
+        ),
+        dialogue_active=capacity.dialogue_active,
+        on_finished=finished,
+        on_notice=notice,
+        grant_for=grant_for,
+        language=lambda: state_holder["state"].language.autonomous(),
+    )
 
 
 # --- app lifecycle ---------------------------------------------------------------
@@ -267,6 +470,8 @@ async def _apply_reloaded_settings(
         state.hub.settings
     )
     state.hub.update_settings(new_settings)
+    state.capacity.configure(backends_from(new_settings.llm))
+    state.tokens.path = auth.token_path(new_settings)
     if changed:
         await state.hub.broadcast(
             "config_update", welcome_config_subset(new_settings)
@@ -314,6 +519,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_mood_decay_loop(state)),
         asyncio.create_task(_mood_broadcast_loop(state)),
         asyncio.create_task(_gc_loop(state)),
+        asyncio.create_task(_token_loop(state)),
     ]
     if state.desktop_bridge is not None:
         background.append(asyncio.create_task(state.desktop_bridge.run()))
@@ -324,6 +530,8 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         unsubscribe_settings()
+        await state.tasks.aclose()
+        state.approvals.close()
         state.personalities.snapshot("shutdown")
         state.previews.discard_all()
         for task in background:
@@ -334,9 +542,25 @@ async def lifespan(app: FastAPI):
         await state.tts_pool.aclose()
         state.store.close()
         state.skill_state.close()
+        if getattr(app.state, "skill_importer", None) is not None:
+            app.state.skill_importer.close()
+        state.permissions.close()
+        state.tasks.close()
 
 
 app = FastAPI(title="deskmate brain", lifespan=lifespan)
+
+
+def _auth_token(scope) -> str:
+    state = getattr(scope["app"].state, "deskmate", None)
+    return state.auth_token if state is not None else ""
+
+
+# Every request and socket needs the access token. /health also answers without one, saying
+# only that the daemon is up.
+app.add_middleware(
+    auth.RequireToken, get_token=_auth_token, open_paths=frozenset({"/health"})
+)
 
 # Set when the daemon is told to stop: the event stream for the status page ends at once.
 _stopping = asyncio.Event()
@@ -355,8 +579,12 @@ class ChatRequest(BaseModel):
 
 
 @app.get("/health")
-async def health():
+async def health(request: Request):
     state = _state(app)
+    if not auth.is_authorized(
+        request.headers.get("authorization", ""), state.auth_token
+    ):
+        return {"status": "ok"}
     presence = (
         state.desktop_bridge.state
         if state.desktop_bridge is not None
@@ -444,7 +672,18 @@ async def api_skill_state(req: SkillStateRequest):
             max_pinned=state.settings.skills.max_pinned,
         )
     except StateChangeError as exc:
+        AuditLog(state.settings.skill_audit_dir).write(
+            "skill.state_refused", skill=req.skill, by="api", reason=str(exc)
+        )
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    AuditLog(state.settings.skill_audit_dir).write(
+        "skill.state",
+        skill=changed.skill_id,
+        enabled=changed.enabled,
+        pinned=changed.pinned,
+        alias=changed.alias,
+        by="api",
+    )
     emit(
         "skill.state",
         {
@@ -462,6 +701,386 @@ async def api_skill_state(req: SkillStateRequest):
     }
 
 
+class SkillImportPreview(BaseModel):
+    url: str = ""  # a git repository, or
+    hub: str = ""  # a hub ("clawhub") and the skills chosen from it
+    refs: list[str] = Field(default_factory=list, max_length=20)
+
+
+class SkillSettingRequest(BaseModel):
+    skill: str
+    name: str
+    value: str | None = None  # None clears it
+
+
+class SkillUpdatePreview(BaseModel):
+    skills: list[str] = Field(max_length=300)
+
+
+class SkillImportPick(BaseModel):
+    id: str
+    with_scripts: bool = False
+    accept_findings: bool = False
+    force: bool = False
+
+
+class SkillImportRun(BaseModel):
+    preview_id: str
+    skills: list[SkillImportPick]
+
+
+def _skill_importer(state: AppState) -> SkillImporter:
+    found = getattr(app.state, "skill_importer", None)
+    if found is None:
+        found = SkillImporter(lambda: _state(app).settings.skills_dir)
+        app.state.skill_importer = found
+    return found
+
+
+@app.post("/api/skills/import/preview")
+async def api_skill_import_preview(req: SkillImportPreview):
+    """Fetches a repository of skills and lists what is in it, with what each
+    would need to be installed. Installs nothing."""
+    state = _state(app)
+    importer_ = _skill_importer(state)
+    try:
+        if req.hub:
+            found = await asyncio.to_thread(
+                importer_.preview_hub, req.hub, req.refs
+            )
+        else:
+            found = await asyncio.to_thread(importer_.preview, req.url)
+    except ImportRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    AuditLog(state.settings.skill_audit_dir).write(
+        "skill.import_preview",
+        origin=req.url or req.hub,
+        found=len(found["skills"]),
+    )
+    return found
+
+
+@app.post("/api/skills/updates/check")
+async def api_skill_updates_check():
+    """Asks each installed skill's source whether it has a newer version.
+    Installs and changes nothing."""
+    state = _state(app)
+    rows = await asyncio.to_thread(_skill_importer(state).check_updates)
+    AuditLog(state.settings.skill_audit_dir).write(
+        "skill.update_check",
+        checked=len(rows),
+        available=sum(r["status"] == "update" for r in rows),
+    )
+    return {"skills": rows}
+
+
+@app.post("/api/skills/updates/preview")
+async def api_skill_updates_preview(req: SkillUpdatePreview):
+    """Fetches the newer version of the chosen skills and shows what changed,
+    like an import preview. Install the result with `/api/skills/import`."""
+    state = _state(app)
+    try:
+        return await asyncio.to_thread(
+            _skill_importer(state).preview_update, req.skills
+        )
+    except ImportRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _skill_env(state) -> SkillEnvStore:
+    return SkillEnvStore(state.settings.skill_env_path)
+
+
+def _hints(view) -> tuple[str, ...]:
+    """Names the importer noted from the repository's README when it installed the skill."""
+    found = read_provenance(view.skill.path).get("env_hints")
+    return tuple(str(n) for n in found) if isinstance(found, list) else ()
+
+
+def _installed_view(state, ref: str):
+    installed, _ = discover_agent_skills(state.settings.skills_dir)
+    views = build_views(
+        state.settings.skills_dir, installed, state.skill_state.all()
+    )
+    try:
+        return resolve(views, ref)
+    except StateChangeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/skills/settings")
+async def api_skill_settings(skill: str):
+    """What an installed skill needs (declared by it, or found in its files) and
+    whether each is set. A secret's value is never returned."""
+    state = _state(app)
+    view = _installed_view(state, skill)
+    needs = await asyncio.to_thread(needs_json, view.skill, (), _hints(view))
+    return await asyncio.to_thread(_skill_env(state).describe, view.id, needs)
+
+
+@app.post("/api/skills/settings")
+async def api_skill_setting(req: SkillSettingRequest):
+    """Sets or clears one value for one installed skill. Audited by name, never by value."""
+    state = _state(app)
+    view = _installed_view(state, req.skill)
+    store = _skill_env(state)
+    try:
+        if req.value is None:
+            await asyncio.to_thread(store.clear, view.id, req.name)
+        else:
+            await asyncio.to_thread(store.set, view.id, req.name, req.value)
+    except SkillEnvError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    AuditLog(state.settings.skill_audit_dir).write(
+        "skill.setting",
+        skill=view.id,
+        name=req.name,
+        action="clear" if req.value is None else "set",
+        by="api",
+    )
+    needs = await asyncio.to_thread(needs_json, view.skill, (), _hints(view))
+    return await asyncio.to_thread(store.describe, view.id, needs)
+
+
+@app.get("/api/skills/hub/search")
+async def api_skill_hub_search(
+    hub: str = "clawhub", q: str = "", cursor: str = "", safe: bool = True
+):
+    """What a skill hub lists for a search, or its most downloaded skills for
+    an empty search. Downloads nothing."""
+    try:
+        return await asyncio.to_thread(
+            _skill_importer(_state(app)).search_hub, hub, q, cursor, safe
+        )
+    except ImportRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/skills/import")
+async def api_skill_import(req: SkillImportRun):
+    """Installs the chosen skills from a list shown by the preview, one after
+    another. They arrive disabled; enabling is a separate, confirmed step."""
+    state = _state(app)
+    try:
+        results = await asyncio.to_thread(
+            _skill_importer(state).install,
+            req.preview_id,
+            [p.model_dump() for p in req.skills],
+        )
+    except ImportRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # An update that makes a skill ask for more than it did is not left switched on:
+    # turning it on again is the usual, confirmed step.
+    for r in results:
+        if r["status"] == "installed" and r.get("widened"):
+            current = state.skill_state.get(r["skill"])
+            if current is not None and current.enabled:
+                state.skill_state.put(
+                    r["skill"],
+                    enabled=False,
+                    pinned=current.pinned,
+                    alias=current.alias,
+                    changed_by="update",
+                )
+                r["disabled"] = True
+                r["messages"].append(
+                    "switched off because "
+                    + "; ".join(r["widened"])
+                    + ": read it, then enable it again"
+                )
+    AuditLog(state.settings.skill_audit_dir).write(
+        "skill.import",
+        by="api",
+        installed=[r["skill"] for r in results if r["status"] == "installed"],
+        refused=[r["id"] for r in results if r["status"] == "refused"],
+    )
+    return {"results": results}
+
+
+@app.get("/api/skills/import/{preview_id}/detail")
+async def api_skill_import_detail(preview_id: str, skill: str):
+    """Everything about one skill in a list shown by the preview, including
+    the text of its README, so a person can see what it needs beyond variables.
+    """
+    try:
+        return await asyncio.to_thread(
+            _skill_importer(_state(app)).detail, preview_id, skill
+        )
+    except ImportRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/skills/import/{preview_id}")
+async def api_skill_import_discard(preview_id: str):
+    _skill_importer(_state(app)).discard(preview_id)
+    return {"discarded": True}
+
+
+@app.get("/api/skills/search")
+async def api_skills_search(q: str, category: str | None = None):
+    """What the companion's skill search finds for a request among the enabled
+    skills, and what it would do about it. Asks no model."""
+    state = _state(app)
+    try:
+        found = await asyncio.to_thread(state.skill_catalog.find, q, category)
+    except SelectionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    chosen = await state.skill_catalog.select(q)
+    return {
+        "stubs": [{"id": i, "stub": t} for i, t in found.stubs],
+        "dropped": list(found.dropped),
+        "tokens_used": found.tokens_used,
+        "budget": found.budget,
+        "decision": {
+            "kind": chosen.kind,
+            "skill_id": chosen.skill_id,
+            "how": chosen.how,
+        },
+    }
+
+
+class SkillVetRequest(BaseModel):
+    skill: str
+    vetted: bool = True
+    # The skill's name typed back by the user who reviewed its files.
+    confirm_text: str = ""
+
+
+@app.post("/api/skills/vet")
+async def api_skill_vet(req: SkillVetRequest):
+    """Marks a flagged skill as reviewed, so that it can be offered "Always
+    allow" until its files change; or takes the mark back. Not reachable by the
+    model."""
+    state = _state(app)
+    installed, _ = discover_agent_skills(state.settings.skills_dir)
+    views = build_views(
+        state.settings.skills_dir, installed, state.skill_state.all()
+    )
+    try:
+        view = await asyncio.to_thread(
+            set_vetted,
+            state.permissions,
+            views,
+            req.skill,
+            vetted=req.vetted,
+            confirm_text=req.confirm_text,
+        )
+    except StateChangeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    AuditLog(state.settings.skill_audit_dir).write(
+        "skill.vetted", skill=view.id, vetted=req.vetted, by="api"
+    )
+    return {"skill": view.id, "vetted": req.vetted}
+
+
+@app.get("/api/skills/permissions")
+async def api_skill_permissions():
+    """The "always allow" answers, each in words, and whether it still applies
+    (a skill whose files changed is asked about again)."""
+    state = _state(app)
+    return {
+        "permissions": await asyncio.to_thread(
+            describe_stored, state.permissions, state.settings.skills_dir
+        )
+    }
+
+
+def _forget(state: AppState, skill_id: str | None, **narrow) -> dict:
+    removed = state.permissions.revoke(skill_id, **narrow)
+    AuditLog(state.settings.skill_audit_dir).write(
+        "permission.revoked",
+        skill=skill_id or "*",
+        removed=removed,
+        by="api",
+        **narrow,
+    )
+    return {"skill": skill_id, "removed": removed}
+
+
+@app.delete("/api/skills/permissions")
+async def api_forget_all_permissions():
+    """Forgets every "always allow" of every skill."""
+    return _forget(_state(app), None)
+
+
+@app.delete("/api/skills/{skill_id:path}/permissions")
+async def api_forget_skill_permissions(
+    skill_id: str, tool: str | None = None, target: str | None = None
+):
+    """Forgets the "always allow" answers of one skill, installed or not: all of
+    them, or only those of the given tool and target."""
+    narrow = {
+        k: v for k, v in (("tool", tool), ("target", target)) if v is not None
+    }
+    return _forget(_state(app), skill_id, **narrow)
+
+
+@app.get("/api/tasks")
+async def api_tasks():
+    """The agent tasks: running and recent, and what holds work back."""
+    state = _state(app)
+    return {**state.tasks.status(), "capacity": state.capacity.status()}
+
+
+@app.get("/api/tasks/{task_id}")
+async def api_task(task_id: str):
+    state = _state(app)
+    task = state.tasks.get(task_id)
+    if task is None:
+        raise HTTPException(404, "no such task")
+    return {**state.tasks.view(task), "log": state.tasks.logs(task_id)}
+
+
+@app.post("/api/tasks/{task_id}/cancel")
+async def api_cancel_task(task_id: str):
+    """Stops a running task. The same as telling the companion to stop."""
+    if not _state(app).tasks.cancel(task_id):
+        raise HTTPException(404, "that task is not running")
+    return {"task_id": task_id, "cancelled": True}
+
+
+@app.get("/api/plans")
+async def api_plans():
+    """The latest plans (a job split into tasks), with each task's state."""
+    return {"plans": _state(app).tasks.plans()}
+
+
+@app.get("/api/plans/{plan_id}")
+async def api_plan(plan_id: str):
+    plan = _state(app).tasks.plan_view(plan_id)
+    if plan is None:
+        raise HTTPException(404, "no such plan")
+    return plan
+
+
+@app.post("/api/plans/{plan_id}/cancel")
+async def api_cancel_plan(plan_id: str):
+    """Stops a plan: what runs is stopped and what has not started never will."""
+    if not _state(app).tasks.cancel_plan(plan_id):
+        raise HTTPException(404, "that plan is not running")
+    return {"plan_id": plan_id, "cancelled": True}
+
+
+@app.post("/api/skills/permissions/test")
+async def api_test_permission_prompt():
+    """Shows a sample question on the overlay and returns the answer, to check
+    that asking works. It grants and stores nothing."""
+    state = _state(app)
+    answer = await state.approvals.ask(
+        Question(
+            kind="test",
+            skill="",
+            title=ui("ask.test.title"),
+            lines=(
+                ui("ask.may.internet"),
+                ui("ask.may.read_folder", path="/an/example/folder"),
+            ),
+            choices=(ALLOW_ONCE, ALWAYS_ALLOW, DENY),
+        )
+    )
+    return {"decision": answer.decision, "how": answer.how}
+
+
 @app.get("/api/events")
 async def api_events(request: Request, since: int = 0):
     """Server-sent stream of what the brain is doing (see brain/events.py):
@@ -471,6 +1090,9 @@ async def api_events(request: Request, since: int = 0):
     if last_id and last_id.isdigit():
         since = max(since, int(last_id))
 
+    state = _state(app)
+    token = state.auth_token  # the stream ends if this stops being the token
+
     async def stream():
         with bus.subscribe() as queue:
             sent = since
@@ -478,12 +1100,13 @@ async def api_events(request: Request, since: int = 0):
                 sent = event["seq"]
                 yield f"id: {sent}\ndata: {json.dumps(event)}\n\n"
             stopping = asyncio.ensure_future(_stopping.wait())
+            written = time.monotonic()
             try:
-                while not _stopping.is_set():
+                while not _stopping.is_set() and state.auth_token == token:
                     getting = asyncio.ensure_future(queue.get())
                     done, _ = await asyncio.wait(
                         {getting, stopping},
-                        timeout=15.0,
+                        timeout=auth.RECHECK_S,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if getting not in done:
@@ -492,7 +1115,9 @@ async def api_events(request: Request, since: int = 0):
                             return  # the daemon is stopping: end the stream so it can
                         if await request.is_disconnected():
                             return
-                        yield ": keepalive\n\n"
+                        if time.monotonic() - written >= 15.0:
+                            written = time.monotonic()
+                            yield ": keepalive\n\n"
                         continue
                     event = getting.result()
                     if (
@@ -500,6 +1125,7 @@ async def api_events(request: Request, since: int = 0):
                     ):  # already replayed from the backlog
                         continue
                     sent = event["seq"]
+                    written = time.monotonic()
                     yield f"id: {sent}\ndata: {json.dumps(event)}\n\n"
             finally:
                 stopping.cancel()
@@ -526,6 +1152,8 @@ async def api_status():
         "started_at": _STARTED_AT,
         "overlay_clients": state.hub.connected_client_ids,
         "interaction_active": state.interaction_active,
+        "capacity": state.capacity.status(),
+        "tasks": state.tasks.status(),
         "build_running": is_build_running(),
         "placement": (
             None
@@ -883,11 +1511,13 @@ async def personalities_update(profile_id: str, changes: dict):
     manager = _state(app).personalities
     changes = dict(changes)
     model = changes.pop("model", None)
+    notes: list[str] = []
     try:
         if isinstance(model, str):
-            await manager.change_model(profile_id, model)
+            await manager.change_model(profile_id, model, notes)
         await asyncio.to_thread(manager.update, profile_id, changes)
-        return await asyncio.to_thread(manager.detail, profile_id)
+        detail = await asyncio.to_thread(manager.detail, profile_id)
+        return {**detail, "model_notes": notes}
     except ProfileError as exc:
         raise _profile_error(exc) from None
 
@@ -1252,6 +1882,7 @@ def run() -> None:
             served._stopping.set()
             state = getattr(served.app.state, "deskmate", None)
             if state is not None:
+                state.approvals.close()  # a waiting request would hold the stop up
                 await state.hub.close_all()
             await super().shutdown(sockets=sockets)
 

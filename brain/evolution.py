@@ -51,6 +51,8 @@ from brain.appearance.thumbnails import ensure_thumbnails
 from brain.config import Settings
 from brain.events import emit, llm_purpose
 from brain.llm_pool import LLMPool
+from brain.locales import alternation, words
+from brain.messages import message
 from brain.personality.state import PersonalityStore
 from brain.presence.desktop_bridge import PresenceState
 from brain.router import Router
@@ -145,15 +147,8 @@ _BASE_TEMPLATE_FORBIDDEN_CLAUSE = (
 )
 
 # Stages of one redesign, in order. `done`/`staged`/`failed` are terminal.
-# Mirrored 1:1 by overlay/qml/Main.qml's appearance status pill.
-_PROGRESS_LABELS = {
-    "designing": "Designing a new look...",
-    "building": "Building the 3D model...",
-    "done": "New look ready!",
-    "staged": "New look built, revealing it when you're back",
-    "failed": "Couldn't change my look",
-    "unchanged": "I already look like that",
-}
+# Mirrored 1:1 by overlay/qml/Main.qml's appearance status pill, whose text is
+# the message `look.progress.<stage>`.
 ProgressHook = Callable[[dict[str, Any]], Awaitable[None]]
 
 _MAX_AUTONOMOUS_LEAVES = 3
@@ -243,16 +238,16 @@ def trigger_b_bias_lines(
     return lines
 
 
+# each pattern's one group is the number
 _VERSION_IN_REQUEST = re.compile(
-    r"(?:\bversion|\bv|\blook|#)\s*(?:number\s*|no\.?\s*)?#?\s*(\d+)\b",
-    re.IGNORECASE,
+    alternation("appearance", "version_in_request"), re.IGNORECASE
 )
 
 
 def _requested_version(request: str) -> int | None:
     """The look number a user named ("go back to version 12", "restore look #7"), or None."""
     match = _VERSION_IN_REQUEST.search(request or "")
-    return int(match.group(1)) if match else None
+    return int(next(filter(None, match.groups()))) if match else None
 
 
 # --- the look lock -----------------------------------------------------------------
@@ -266,36 +261,10 @@ def _requested_version(request: str) -> int | None:
 # user has not unlocked, and `look_unlocked_for` remembers which one they did.
 
 _CUSTOM_PREFIX = "custom:"
-_UNLOCK_PHRASES = (
-    "you can change your",
-    "you may change your",
-    "free to change your",
-    "feel free to change your",
-    "go ahead and change your",
-    "okay to change your",
-    "ok to change your",
-    "fine to change your",
-    "you can redesign",
-    "you can switch your look",
-    "unlock your look",
-    "unlock your appearance",
-    "unlock yourself",
+_UNLOCK_PHRASES = words("appearance", "unlock_phrases")
+_GENERATED_LOOK = re.compile(
+    rf"\b({alternation('appearance', 'generated_words')})\b", re.IGNORECASE
 )
-_GENERATED_LOOK = re.compile(r"\b(generated|procedural)\b", re.IGNORECASE)
-_LOCKED_REPLY = (
-    "I'm keeping this look, it took a lot of work to get right. Tell me I can change my look "
-    "and I will, or ask me to go back to a generated one."
-)
-
-
-_ACCESSORIES_REPLY = (
-    "I can add or remove accessories, but I'm keeping my body and clothes. Tell me I can change "
-    "my look if you want more than that."
-)
-_KEPT_REPLY = (
-    "I'm keeping this look for now. Tell me I can change my look and I will."
-)
-
 # Per-personality look policy (agent_state "look_policy"; absent means "auto").
 LOOK_AUTO, LOOK_LOCKED, LOOK_UNLOCKED, LOOK_ACCESSORIES = (
     "auto",
@@ -321,76 +290,26 @@ def _wants_generated(request: str) -> bool:
 
 # Words of a request to switch to an installed model that name no model ("change your look to the
 # BMO model"): what is left of the request once they are gone has to be the model's own name.
-_SWITCH_FILLER = frozenset(
-    [
-        "change",
-        "switch",
-        "go",
-        "turn",
-        "your",
-        "my",
-        "look",
-        "looks",
-        "to",
-        "into",
-        "the",
-        "a",
-        "an",
-        "be",
-        "become",
-        "use",
-        "wear",
-        "please",
-        "back",
-        "like",
-        "as",
-        "model",
-        "character",
-        "body",
-        "version",
-        "rig",
-    ]
-)
+_SWITCH_FILLER = frozenset(words("appearance", "switch_filler"))
 _MODEL_NAME_NOISE = frozenset({"animated", "rigged"})
 # One of these has to be there: a bare name ("avocado?") is a mention, not a request.
-_SWITCH_WORDS = frozenset(
-    [
-        "change",
-        "switch",
-        "turn",
-        "become",
-        "be",
-        "use",
-        "wear",
-        "model",
-        "character",
-        "body",
-        "version",
-        "look",
-        "go",
-    ]
-)
+_SWITCH_WORDS = frozenset(words("appearance", "switch_words"))
 
 
-_REBUILD_WORDS = frozenset({"rebuild", "refresh", "reload", "redo", "remake"})
-_REBUILD_TARGETS = frozenset(
-    {"look", "model", "yourself", "it", "avatar", "body", "character"}
-)
+_REBUILD_WORDS = frozenset(words("appearance", "rebuild_words"))
+_REBUILD_TARGETS = frozenset(words("appearance", "rebuild_targets"))
 
 
 def _wants_rebuild(request: str) -> bool:
     """A request to build the look it already has again (a model's files may have changed under it)."""
-    said = set(re.findall(r"[a-z0-9]+", (request or "").lower()))
+    said = set(re.findall(r"[^\W_]+", (request or "").lower()))
     return bool(_REBUILD_WORDS & said) and bool(_REBUILD_TARGETS & said)
 
 
 # The companion says it is making the change: "switching to", "I'll swap", "let me become". Only its
 # own commitment counts, never the user's wording.
 _PROMISES_A_CHANGE = re.compile(
-    r"\b(?:switching|swapping|changing|shifting|becoming|transforming|morphing)\b"
-    r"|\b(?:i'll|i will|i'm going to|let me|here goes|going to)\s+"
-    r"(?:\w+\s+)?(?:switch|swap|change|shift|become|transform|morph|turn into)\b",
-    re.IGNORECASE,
+    alternation("appearance", "promises"), re.IGNORECASE
 )
 
 
@@ -398,7 +317,7 @@ def _model_the_user_named(text: str, templates: list[str]) -> str | None:
     """The installed model whose whole name is among the words of `text`, wherever they are in it
     ("now let's test the robot polygonal one"), when exactly one is: a part of a name several models
     share ("robot") or two models named together name none."""
-    said = set(re.findall(r"[a-z0-9]+", (text or "").lower()))
+    said = set(re.findall(r"[^\W_]+", (text or "").lower()))
     names = {
         template: [
             w
@@ -436,7 +355,7 @@ def _named_model(
     and nothing else: the words that are left once the filler is gone are the model's name (a word
     one letter off, "avacado", counts as that name). Asking for a bunny-ears hat names no model.
     """
-    said = re.findall(r"[a-z0-9]+", (request or "").lower())
+    said = re.findall(r"[^\W_]+", (request or "").lower())
     words = [w for w in said if w not in _SWITCH_FILLER]
     if not words or (needs_switch_word and not _SWITCH_WORDS & set(said)):
         return None
@@ -496,6 +415,7 @@ class AvatarEvolution:
         ),
         clock: Callable[[], float] = time.time,
         on_progress: ProgressHook | None = None,
+        get_language: Callable[[], str] = lambda: "en",
     ) -> None:
         self._settings = settings
         self._store = store
@@ -503,6 +423,7 @@ class AvatarEvolution:
         self._get_presence_state = get_presence_state
         self._clock = clock
         self._on_progress = on_progress
+        self._get_language = get_language
         self._background_tasks: set[asyncio.Task] = set()
         # What the last delta synthesis could not do with the catalogs (the
         # model's own "unmet" note), and why it last failed -- read by the
@@ -540,6 +461,10 @@ class AvatarEvolution:
             {"type": "object", "properties": {}},
             self.unlock_appearance,
         )
+
+    def _line(self, key: str, **values: object) -> str:
+        """What the companion says, in the language of the conversation."""
+        return message(self._get_language(), f"look.{key}", **values)
 
     # --- the look lock ------------------------------------------------------
 
@@ -582,7 +507,7 @@ class AvatarEvolution:
         """The `unlock_appearance` tool / `unlock_look` skill: the user says the
         companion may change its look again."""
         if not self.look_locked():
-            return "My look isn't locked, I can change it whenever you ask."
+            return self._line("not_locked")
         if self.look_policy() == LOOK_LOCKED:
             # The user's own word frees a look the personality was set to keep.
             self._store.set_agent_state(_POLICY_KEY, None)
@@ -590,7 +515,7 @@ class AvatarEvolution:
             "look_unlocked_for", self.current_look_spec().base_template
         )
         self._store.add_memory_note("The user said I may change my look again.")
-        return "Okay, I'm free to change my look again."
+        return self._line("unlocked")
 
     async def _back_to_generated(self) -> str:
         """Goes back to the most recent look that was not an imported model."""
@@ -603,7 +528,7 @@ class AvatarEvolution:
             )
         ]
         if not generated:
-            return "I don't have a generated look to go back to yet. Tell me I can change my look and I'll design one."
+            return self._line("no_generated")
         return await self._restore_version(manifest, max(generated))
 
     # --- current look -----------------------------------------------------
@@ -622,6 +547,16 @@ class AvatarEvolution:
         if default_path.is_file():
             return LookSpec.model_validate(json.loads(default_path.read_text()))
         return example_look_spec()
+
+    def current_has_face(self) -> bool:
+        """Whether the look worn now has a mouth to move: what was built, which for an
+        installed model can differ from what its LookSpec asked for."""
+        manifest = load_manifest(self._settings.deploy_dir)
+        if manifest is not None:
+            current = manifest.current()
+            if current is not None:
+                return current.has_face
+        return self.current_look_spec().has_face
 
     def current_look_summary(self) -> str:
         return look_summary(self.current_look_spec())
@@ -727,9 +662,7 @@ class AvatarEvolution:
                     else None
                 )
                 return delta
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 -- a bad delta must not crash the caller
+            except Exception as exc:
                 last_error = exc
                 self._last_error = exc
                 if attempt == 0:
@@ -761,7 +694,7 @@ class AvatarEvolution:
         never break the redesign it is reporting on."""
         payload = {
             "stage": stage,
-            "label": _PROGRESS_LABELS[stage],
+            "label": self._line(f"progress.{stage}"),
             "source": source,
             **extra,
         }
@@ -837,13 +770,13 @@ class AvatarEvolution:
                     self.current_look_spec(), source="user"
                 )
             )
-            return "Rebuilding my look. Give me a minute."
+            return self._line("rebuilding")
         if self.look_policy() == LOOK_ACCESSORIES and _wants_unlock(request):
             self._store.set_agent_state(_POLICY_KEY, None)
             self._store.add_memory_note(
                 "The user said I may change my look again."
             )
-            return "Okay, I'm free to change my look again."
+            return self._line("unlocked")
         # (the companion's own request for the change, "sci fi soldier", has no "change" in it)
         named = _named_model(
             request,
@@ -851,7 +784,7 @@ class AvatarEvolution:
             needs_switch_word=False,
         )
         if named is not None and self.look_policy() == LOOK_ACCESSORIES:
-            return _ACCESSORIES_REPLY
+            return self._line("accessories_only")
         if named is not None and self.look_policy() != LOOK_LOCKED:
             # A named installed model is a direct request, not a redesign: it is made even
             # while an imported look is kept.
@@ -873,19 +806,19 @@ class AvatarEvolution:
                 if (
                     named == current.base_template
                 ):  # (the model's files may have changed under it)
-                    return f"I'm already wearing the {name} model, so I'm building it again. Give me a minute."
-                return f"Switching to {name}. Give me a minute to change."
+                    return self._line("rewearing", name=name)
+                return self._line("switching", name=name)
         if self.look_locked():
             if _wants_unlock(request):
                 return await self.unlock_appearance()
             if self.look_policy() == LOOK_LOCKED:
-                return _KEPT_REPLY
+                return self._line("kept")
             if _wants_generated(request):
                 return await self._back_to_generated()
-            return _LOCKED_REPLY
+            return self._line("locked")
         cancel_running_build()
         self._schedule_background(self._run_trigger_a(request))
-        return "I like that idea. Let me put something together..."
+        return self._line("on_it")
 
     def _record_unmet(self, request: str, missing: str) -> None:
         """The catalogs could not express (all of) a request. Surfaced as an
@@ -917,9 +850,9 @@ class AvatarEvolution:
             if isinstance(self._last_error, CatalogError):
                 # The model reached for an option that does not exist.
                 self._record_unmet(request, str(self._last_error))
-                error = "I don't have the parts to build that yet"
+                error = self._line("error.no_parts")
             else:
-                error = "couldn't come up with a valid design"
+                error = self._line("error.no_design")
             await self._progress("failed", "user", error=error)
             return None
         if self._unmet:
@@ -1057,7 +990,7 @@ class AvatarEvolution:
             return await self._restore_version(manifest, requested)
 
         if manifest is None or manifest.current_version <= 1:
-            return "There's no previous look for me to revert to yet."
+            return self._line("no_previous")
 
         target_version = manifest.current_version - 1
         target_entry = manifest.get_version(target_version)
@@ -1067,7 +1000,7 @@ class AvatarEvolution:
                 self._settings.current_dir / target_entry.glb_filename
             ).is_file()
         ):
-            return "I can't revert that far back -- that look isn't kept around anymore."
+            return self._line("too_far")
 
         reverted = revert_to_version(manifest, target_version)
         save_manifest(self._settings.deploy_dir, reverted)
@@ -1078,16 +1011,19 @@ class AvatarEvolution:
         await self._progress(
             "done", "user", version=target_version
         )  # the overlay hot-reloads on "done"
-        return f"Done -- back to how I looked before: {look_summary(LookSpec.model_validate(target_entry.look_spec))}."
+        return self._line(
+            "reverted_previous",
+            look=look_summary(LookSpec.model_validate(target_entry.look_spec)),
+        )
 
     async def _restore_version(
         self, manifest: AssetManifest | None, version: int
     ) -> str:
         entry = manifest.get_version(version) if manifest is not None else None
         if manifest is None or entry is None:
-            return f"I don't have a look numbered {version}."
+            return self._line("no_version", version=version)
         if manifest.current_version == version:
-            return f"I already look like version {version}."
+            return self._line("already_version", version=version)
         spec = LookSpec.model_validate(entry.look_spec)
         if (self._settings.current_dir / entry.glb_filename).is_file():
             save_manifest(
@@ -1100,10 +1036,12 @@ class AvatarEvolution:
             await self._progress(
                 "done", "user", version=version
             )  # the overlay hot-reloads on "done"
-            return f"Done -- back to version {version}: {look_summary(spec)}."
+            return self._line(
+                "reverted_version", version=version, look=look_summary(spec)
+            )
         cancel_running_build()
         self._schedule_background(self._rebuild_version(version, spec))
-        return f"Version {version} isn't kept around, but I remember how it went. Let me put it back together..."
+        return self._line("rebuilding_version", version=version)
 
     async def _rebuild_version(
         self, version: int, spec: LookSpec
@@ -1169,7 +1107,7 @@ class AvatarEvolution:
             await self._progress(
                 "failed",
                 "autonomous",
-                error="couldn't come up with a valid design",
+                error=self._line("error.no_design"),
             )
             return
 

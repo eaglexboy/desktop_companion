@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Deskmate Admin: sign in</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <style>
+    main { max-width: 32rem; margin: 4rem auto; padding: 0 1rem; }
+    input { width: 100%; box-sizing: border-box; margin: .4rem 0 1rem; padding: .5rem; }
+    code { overflow-wrap: anywhere; }
+  </style>
+</head>
+
+<body>
+  <main>
+    <h1>Sign in to Deskmate Admin</h1>
+    <!-- error -->
+    <form method="post" action="/login">
+      <label for="token">Access token</label>
+      <input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
+      <button type="submit">Sign in</button>
+    </form>
+    <p>To see the token, run <code>python -m brain.auth</code> on this machine. You only need it once in each
+      browser.</p>
+  </main>
+</body>
+
+</html>

@@ -15,7 +15,7 @@ How the Admin app shows memory, CPU, GPU and thread use over time, for every mac
  └──────────────────────────┘
 ```
 
-* **The Admin app measures nothing itself.** It pulls from each *source* in `[status.resources.sources]`, stores what it gets in `<workspace_dir>/resources.db`, and draws it: current values on the Overview, history on the Resources page. Because it reads no process table, it runs on any OS.
+* **The Admin app measures nothing itself.** It pulls from each *source* in `[status.resources.sources]`, stores what it gets in `<workspace_dir>/resources.db`, and draws it: each machine's totals and current values on the Overview, history on the Resources page. Because it reads no process table, it runs on any OS.
 * **Every machine, the Admin app's own included, runs a sidecar.** A sidecar knows how to read *its* OS and answers one question: what are the followed processes using right now? So the capability exists on every OS, and a machine or OS nobody has covered only needs a sidecar that speaks the contract below.
 * **What is followed is configuration, never code.** Each sidecar's config says which processes to follow; the Admin app's config says which sidecars to ask. Nothing about your machines belongs in the repository.
 * **Series are named `<source>/<process>`** (`workstation/deskmate-overlay`, `llm-box/vllm`), and a machine's GPU is `<source>/gpu card`.
@@ -40,7 +40,27 @@ Request header, when the sidecar has clients: `Authorization: Bearer <token>`. A
 }
 ```
 
-| Field | Meaning |
+Beside `rows`, the answer may carry `system`: the whole machine's totals, shown on the Overview above the process tiles.
+
+```json
+"system": {"cpu_model": "Example CPU @ 3.70GHz", "cpu_count": 8, "cpu_pct": 1.2,
+           "core_pct": [2.0, 0.5, 0.4, 0.6, 3.1, 0.2, 0.1, 0.7],
+           "temps": [{"label": "Core 0", "c": 28.0}],
+           "mem_total_mb": 32051.2, "mem_used_mb": 5734.4, "mem_zfs_mb": 12185.6,
+           "mem_cache_mb": 0.0, "mem_free_mb": 14131.2}
+```
+
+| `system` field | Meaning |
+| --- | --- |
+| `cpu_model`, `cpu_count` | The processor's name; number of logical CPUs. |
+| `cpu_pct`, `core_pct` | Use since the previous sample, 0 to 100: the whole machine, and each logical CPU. Omit on the first sample. |
+| `temps` | CPU temperatures in °C, one per sensor, as the driver labels them (per core on Intel, per die on AMD). Not available on Windows and macOS. |
+| `mem_total_mb` | Installed memory the OS sees. |
+| `mem_used_mb`, `mem_cache_mb`, `mem_zfs_mb`, `mem_free_mb` | Parts of the total: in use, droppable file cache, ZFS cache (only with ZFS) and untouched. |
+
+The rows' absent-value rule applies here too. A sidecar without `system` still works; its machine shows process tiles only.
+
+| Row field | Meaning |
 | --- | --- |
 | `proc` (required) | The series name: stable across restarts of the process, never containing `/`. The Admin app prefixes the source's name. |
 | `pid` | The process id **as of this sample**. A change from one sample to the next is how a restart is detected: the Admin app marks it on the chart and does not call the drop in memory a release. Use any integer that changes when the thing restarts (a container's init pid is fine). Omit for the card. |
@@ -195,7 +215,7 @@ For an OS or device the reference sidecar does not cover (a router, a NAS, anoth
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/overview` | Also carries `resources` (each series' latest sample, with `anon_change_6h`: how its private memory moved over the last 6 hours, or null if it was restarted in that time) and `resource_sources` (per source: whether the last pull worked). |
+| `GET /api/overview` | Also carries `resources` (each series' latest sample, with `anon_change_6h`: how its private memory moved over the last 6 hours, or null if it was restarted in that time) and `resource_sources` (per source: whether the last pull worked) and `resource_system` (per source that reports it: the latest `system`, plus `recent`, its overall CPU use over the last 30 minutes). |
 | `GET /api/resources?metric=&hours=` | One metric over time per series: `metric` is one of `anon`, `rss`, `pss`, `gpu`, `gpu_util`, `gpu_temp`, `gpu_power`, `threads`, `fds`, `cpu`; `hours` is clamped to the retention. Thinned to at most 600 points per series by averaging, with `restarts` (`[ts, series, pid]`) marking a pid change. |
 
 ## Tests

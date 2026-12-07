@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import brain.personality.manager as manager_module
+from brain import auth
 from brain.appearance.spec import (
     CatalogError,
     LookSpec,
@@ -525,6 +526,64 @@ async def test_loading_swaps_everything_and_greets(rig):
     )
 
 
+async def test_loading_does_not_save_the_incoming_look_into_the_outgoing_one(
+    rig,
+):
+    """The look is built while the outgoing personality is still the active one, and a
+    finished look change saves the active one."""
+    rig.manager.create_from_current("Home")
+    worn = rig.manager.profiles.get("home").body.look_spec
+    target = _look(has_face=False)
+    rig.manager.profiles.save(
+        _profile(
+            id="other",
+            display_name="Other",
+            body={"look_spec": target.model_dump(mode="json")},
+        )
+    )
+    apply_look = rig.evolution.apply_look
+
+    async def apply_and_save(spec, *, source="personality"):
+        ok = await apply_look(spec, source=source)
+        rig.manager.snapshot("look")  # as brain.pipeline does when it is done
+        return ok
+
+    rig.evolution.apply_look = apply_and_save
+    assert rig.manager.start_load("other")[0]
+    await rig.settle()
+    assert rig.manager.active_id == "other"
+    assert rig.manager.profiles.get("home").body.look_spec == worn
+    # once the load is over, a look change is saved again
+    rig.evolution.spec = _look(seed=7)
+    assert rig.manager.snapshot("look")
+    assert rig.manager.profiles.get("other").body.look_spec["seed"] == 7
+
+
+async def test_a_new_body_takes_off_what_it_cannot_wear(rig):
+    avocado = _install_model(rig, "avocado")
+    rig.evolution.spec = _look(
+        accessories={"socket_neck": "scarf", "socket_orbit": "floating_cube"}
+    )
+    (
+        rig.settings.deploy_dir / "assets/custom_templates/avocado.caps.json"
+    ).write_text(json.dumps({"supported_sockets": [], "capabilities": {}}))
+    rig.manager.create_from_current("Home")
+    p = _saved(rig, "Fruit")
+    notes: list[str] = []
+
+    assert await rig.manager.change_model(p.id, avocado, notes) is True
+
+    spec = rig.manager.profiles.get(p.id).body.look_spec
+    assert not any(spec["accessories"].values())
+    assert notes == ["avocado cannot wear scarf, floating cube: removed"]
+    # the face is the new body's, not the one carried over from the faceless one
+    assert spec["has_face"] is False
+    assert (
+        await rig.manager.change_model(p.id, "standard_humanoid_female") is True
+    )
+    assert rig.manager.profiles.get(p.id).body.look_spec["has_face"] is True
+
+
 async def test_a_failed_look_leaves_the_previous_personality_in_place(rig):
     rig.manager.create_from_current("Home")
     rig.store.adjust_traits({"humor": 10})
@@ -792,7 +851,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(
         manager_module, "validate_against_catalogs", lambda spec, d: None
     )
-    with TestClient(app) as c:
+    with TestClient(app, headers=auth.bearer_headers(built.auth_token)) as c:
         yield c, built
 
 

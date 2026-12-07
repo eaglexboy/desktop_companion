@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, cast
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -263,6 +263,19 @@ def test_trigger_b_bias_lines_only_covers_documented_extremes():
     assert (
         len(lines) == 3
     )  # openness, boldness, energy -- not formality or stress
+
+
+def test_has_face_follows_the_look_that_was_built_not_the_one_asked_for(
+    tmp_path,
+):
+    settings = _settings(tmp_path)
+    evolution = AvatarEvolution(settings, _store(tmp_path), _pool("{}"))
+    asked = _minimal_look(has_face=False).model_dump(mode="json")
+    save_manifest(
+        settings.deploy_dir,
+        append_version(None, _build_json(has_face=True), asked),
+    )
+    assert evolution.current_has_face() is True
 
 
 # --- Trigger A: synthetic end-to-end -------------------------------------------
@@ -1322,3 +1335,37 @@ async def test_an_accessories_only_personality_changes_nothing_but_its_accessori
         "You can change your look if you want"
     )
     assert evolution.look_policy() == "auto"
+
+
+@pytest.mark.parametrize(
+    "text,unlock",
+    [
+        ("Ya puedes cambiar tu aspecto", True),
+        ("desbloquea tu apariencia", True),
+        ("ya no puedes cambiar tu aspecto", False),
+        ("no desbloquees tu aspecto", False),
+    ],
+)
+def test_spanish_words_that_unlock_the_look(text, unlock):
+    assert evolution_module._wants_unlock(text) is unlock
+
+
+@pytest.mark.parametrize(
+    "text", ["go back to version 12", "vuelve a la versión 12", "aspecto #12"]
+)
+def test_a_version_is_read_in_either_language(text):
+    assert evolution_module._requested_version(text) == 12
+
+
+async def test_look_replies_follow_the_conversation_language(tmp_path):
+    language = "es-mx"
+    evolution = AvatarEvolution(
+        _settings(tmp_path),
+        _store(tmp_path),
+        _pool("{}"),
+        get_language=lambda: language,
+    )
+    assert "aspecto anterior" in await evolution.revert_appearance()
+    assert "número 99" in await evolution.revert_appearance("versión 99")
+    language = "de"  # no German lines: English
+    assert "numbered 99" in await evolution.revert_appearance("version 99")

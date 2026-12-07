@@ -1,0 +1,9 @@
+# Arabic.
+
+name = "Arabic"
+native_name = "العربية"
+priority = 90
+grammatical_gender = true  # speakers and listeners are marked for gender
+codes = ["ara"]
+rtl = true
+script = '[؀-ۿ]'

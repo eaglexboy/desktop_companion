@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 from brain.constants import KILOBYTE
+from brain.locales import alternation
 
 logger = logging.getLogger("deskmate.skills.transcribe")
 
@@ -29,8 +30,7 @@ MAX_AUDIO_BYTES = 200 * KILOBYTE * KILOBYTE
 TRANSCRIPT_SUFFIX = ".transcript.txt"
 
 _EXT = "|".join(s.lstrip(".") for s in sorted(AUDIO_SUFFIXES))
-# "transcribe", "transcript", and the Spanish "transcribir", "transcripción".
-_ASKS = re.compile(r"\btranscri[bp]", re.IGNORECASE)
+_ASKS = re.compile(alternation("transcribe", "asks"), re.IGNORECASE)
 # A quoted path may hold anything; an unquoted one ends at the first audio
 # extension that is followed by a space, punctuation or the end.
 _PATH = re.compile(

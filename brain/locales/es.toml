@@ -1,0 +1,320 @@
+# Spanish. Day-part words carry their own plural ending ("os días"), so
+# greetings use {part_suffix}: "Buen{part_suffix}".
+
+name = "Spanish"
+native_name = "español"
+priority = 10
+grammatical_gender = true  # speakers and listeners are marked for gender
+codes = ["spa"]
+
+# What speakers of this language call languages, besides each `name`.
+[language_names]
+"inglés" = "en"
+ingles = "en"
+"español" = "es"
+espanol = "es"
+castellano = "es"
+"alemán" = "de"
+aleman = "de"
+"francés" = "fr"
+frances = "fr"
+"portugués" = "pt"
+portugues = "pt"
+ruso = "ru"
+"japonés" = "ja"
+japones = "ja"
+chino = "zh"
+coreano = "ko"
+"árabe" = "ar"
+arabe = "ar"
+hebreo = "he"
+
+# Telling this language apart in typed text.
+[identify]
+stopwords = [
+    "ahorita", "al", "bien", "chido", "como", "con", "cuál", "cuándo", "cómo",
+    "de", "del", "dónde", "el", "en", "es", "eso", "esto", "estoy", "está",
+    "estás", "gracias", "güey", "hola", "la", "las", "le", "lo", "los", "mande",
+    "me", "mi", "mis", "muy", "más", "no", "nos", "padre", "para", "pero",
+    "por", "porque", "puedes", "puedo", "que", "quiero", "qué", "se", "si",
+    "son", "sí", "te", "tu", "tus", "un", "una", "unos", "y", "ya", "yo",
+    "ándale", "órale",
+]
+accents = "ñ¿¡áéíóú"
+
+[messages]
+"greet.return.welcome" = "¡Qué bueno verte de nuevo! Buen{part_suffix}."
+"greet.return.hey" = "¡Hola, ya volviste!"
+"greet.return.ready" = "¡Buen{part_suffix}! Aquí estoy para cuando quieras."
+"greet.reveal" = "¡Qué bueno verte de nuevo! Mientras no estabas, decidí probar un nuevo look. ¿Qué te parece?"
+
+"personality.loaded" = "Hola, soy {name}."
+
+"part.morning" = "os días"
+"part.afternoon" = "as tardes"
+"part.evening" = "as noches"
+
+"lang.accented" = "Todavía no tengo una voz nativa para {language}, así que lo voy a hablar con acento."
+"lang.no_voice" = "Puedo leer y escribir en {language}, pero todavía no tengo voz para ese idioma."
+"lang.pinned" = "Listo, de ahora en adelante te hablo en {language}."
+"lang.auto" = "Listo, voy a seguir el idioma que uses."
+"lang.unknown" = "No conozco un idioma llamado {value!r}."
+"lang.current" = "Estoy hablando en {language}; fijado: {pinned}."
+
+"stt.english_only" = "Mi reconocimiento de voz solo entiende inglés, así que todavía no puedo entender {language} por voz. Pero puedes escribirme."
+
+"transcribe.heading" = "Esto dice {file}: {text}"
+"transcribe.saved" = "Ya transcribí {file}. La transcripción quedó guardada junto al audio como {saved}."
+"transcribe.unsaved" = "Transcribí {file}, pero no pude guardar la transcripción junto al audio."
+"transcribe.empty" = "No escuché ninguna voz en {file}."
+"transcribe.failed" = "No pude transcribir {file}."
+"transcribe.missing" = "No encuentro un audio en {file}. Dame la ruta completa."
+
+"permission.type_or_click" = "Esa respuesta no la puedo aceptar por voz. Haz clic en un botón de la pregunta o escribe tu respuesta."
+"permission.always_not_offered" = "Aquí no se puede permitir siempre. Escribe permitir una vez, o no."
+"permission.forgot" = "Listo, olvidé lo que le habías permitido siempre a {skill} ({count})."
+"permission.forgot_all" = "Listo, olvidé todo lo que habías permitido siempre, en todas las habilidades ({count})."
+"permission.nothing_saved" = "No tengo nada así guardado para {skill}."
+"permission.nothing_saved_any" = "No tengo permisos así guardados."
+
+"task.busy" = "Dame un momento, todavía estoy terminando esto..."
+"task.done" = "Listo. {summary}"
+"task.finished" = "Terminé: {ask}."
+"task.file" = "Lo guardé en {path}."
+"task.file_aloud" = "Lo guardé en un archivo; en la pantalla está dónde."
+"task.file_offer" = "La respuesta completa está en {path}. ¿Quieres que la abra?"
+"task.file_offer_aloud" = "Guardé la respuesta completa en un archivo. ¿Quieres que lo abra?"
+"task.opening" = "Lo abro ahora."
+"task.not_opened" = "Está bien, lo dejo ahí."
+"task.open_failed" = "No pude abrirlo."
+"task.failed" = "No pude terminar esa tarea: {error}"
+"task.started" = "Voy con eso. Te aviso cuando termine."
+"task.stopped" = "Listo, me detuve. Aquí estoy."
+"task.not_started" = "No pude iniciar esa tarea: {error}"
+"task.milestone" = "Una parte del trabajo está lista: {what}. Van {done} de {total}."
+"task.plan_eta" = "Es un trabajo más grande; calculo que tardará unos {how_long}."
+
+"look.not_locked" = "Mi aspecto no está bloqueado, puedo cambiarlo cuando me lo pidas."
+"look.unlocked" = "Listo, ya puedo cambiar de aspecto otra vez."
+"look.no_generated" = "Todavía no tengo un aspecto generado al que volver. Dime «ya puedes cambiar tu aspecto» y diseño uno."
+"look.rebuilding" = "Estoy reconstruyendo mi aspecto. Dame un minuto."
+"look.accessories_only" = "Puedo poner o quitar accesorios, pero me quedo con mi cuerpo y mi ropa. Si quieres más que eso, dime «ya puedes cambiar tu aspecto»."
+"look.rewearing" = "Ya llevo el modelo {name}, así que lo estoy construyendo de nuevo. Dame un minuto."
+"look.switching" = "Voy a cambiar a {name}. Dame un minuto."
+"look.kept" = "Por ahora me quedo con este aspecto. Dime «ya puedes cambiar tu aspecto» y lo cambio."
+"look.locked" = "Me quedo con este aspecto, costó mucho dejarlo bien. Dime «ya puedes cambiar tu aspecto» y lo cambio, o pídeme volver a un aspecto generado."
+"look.on_it" = "Me gusta la idea. Déjame preparar algo..."
+"look.no_previous" = "Todavía no tengo un aspecto anterior al que volver."
+"look.too_far" = "No puedo volver tan atrás: ese aspecto ya no está guardado."
+"look.reverted_previous" = "Listo, volví a como me veía antes: {look}."
+"look.no_version" = "No tengo ningún aspecto con el número {version}."
+"look.already_version" = "Ya me veo como la versión {version}."
+"look.reverted_version" = "Listo, volví a la versión {version}: {look}."
+"look.rebuilding_version" = "La versión {version} ya no está guardada, pero recuerdo cómo era. Déjame armarla de nuevo..."
+"look.progress.designing" = "Diseñando un nuevo aspecto..."
+"look.progress.building" = "Construyendo el modelo 3D..."
+"look.progress.done" = "¡Nuevo aspecto listo!"
+"look.progress.staged" = "Nuevo aspecto listo, lo muestro cuando vuelvas"
+"look.progress.failed" = "No pude cambiar mi aspecto"
+"look.progress.unchanged" = "Ya me veo así"
+"look.error.no_parts" = "Todavía no tengo las piezas para construir eso"
+"look.error.no_design" = "no se me ocurrió un diseño válido"
+
+"ask.task.title" = "¿Permitir esto para la tarea que acabas de pedir?"
+"ask.task.no_network" = "Sin acceso a la red"
+"ask.task.only" = "Solo para esta tarea"
+"ask.access.title" = "¿Permitir que la habilidad {skill} haga esto?"
+"ask.may.internet" = "Usar internet (cualquier sitio)"
+"ask.may.local_network" = "Conectarse a otros equipos de tu red local"
+"ask.may.vetted" = "Revisada por ti: se le puede ofrecer «Permitir siempre»"
+"ask.may.step_program" = "Ejecutar {program} en un paso de la tarea de cualquier habilidad sin preguntar (sin red y sin cambiar nada)"
+"ask.may.use_folder" = "Usar los archivos de la carpeta {path} para ejecutar el comando (no puede cambiarlos)"
+"ask.may.use_program" = "Usar el programa {path} para ejecutar el comando (no puede cambiarlo)"
+"ask.may.read_folder" = "Leer todo lo que hay en la carpeta {path}"
+"ask.may.read_file" = "Leer el archivo {path}"
+"ask.may.change_folder" = "Leer y cambiar todo lo que hay en la carpeta {path}"
+"ask.may.change_file" = "Leer y cambiar el archivo {path}"
+"ask.step.title" = "¿Permitir este paso de la tarea?"
+"ask.step.task" = "Tarea: {goal}"
+"ask.step.step" = "Paso: {tool} ({needs})"
+"ask.step.always" = "«Permitir siempre» deja de preguntar por {programs}, en cualquier habilidad, cuando un paso no usa la red ni cambia nada tuyo"
+"ask.dedicate.title" = "¿Me dedico por completo a esta tarea?"
+"ask.dedicate.busy" = "No queda capacidad libre, así que no podría hablar contigo hasta que termine."
+"ask.dedicate.stop" = "Di «para», o pulsa Stop en la página de estado, para que vuelva contigo."
+"ask.plan.title" = "¿Permitir este plan?"
+"ask.plan.summary" = "Plan: {summary}"
+"ask.reason.irreversible" = "irreversible o con credenciales"
+"ask.reason.writes_outside" = "escribe fuera de la carpeta de la tarea"
+"ask.reason.acts" = "escribe, ejecuta comandos o usa la red"
+"ask.reason.most_turns" = "el plan gasta casi todos los turnos que tiene"
+"ask.reason.reviewer" = "la revisión pidió más cuidado"
+"ask.memory.title" = "{skill} necesita más memoria"
+"ask.memory.using" = "Está usando {used} y está en pausa."
+"ask.memory.raise" = "Subir el límite de todas las habilidades en marcha de {cap} a {new_cap}, hasta que termine."
+"ask.memory.deny" = "Si lo deniegas, se detiene."
+"ask.test.title" = "Pregunta de prueba (no se concede nada)"
+
+"task.plan_progress" = "{done} de {total} tareas terminadas"
+
+"overlay.prompt.deny" = "Denegar"
+"overlay.prompt.allow_once" = "Permitir una vez"
+"overlay.prompt.always_allow" = "Permitir siempre"
+"overlay.prompt.scroll" = "Desplázate para ver el resto."
+"overlay.prompt.answer" = "Haz clic o escribe sí o no."
+"overlay.prompt.waiting" = "Quedan {count} más."
+"overlay.input.placeholder" = "Di algo..."
+"overlay.input.talk" = "PTT"
+"overlay.tray.name" = "Deskmate"
+"overlay.tray.working" = "Deskmate: trabajando en una tarea"
+"overlay.tray.working_plan" = "Deskmate: trabajando en una tarea ({percent}% del plan)"
+"overlay.tray.show" = "Mostrar Deskmate"
+"overlay.tray.talk" = "Hablar con Deskmate…"
+"overlay.tray.close_input" = "Cerrar la entrada"
+"overlay.tray.stop" = "Detener la tarea ({task})"
+"overlay.tray.stop_plan" = "Detener la tarea ({task}, plan {percent}%)"
+"overlay.tray.some_task" = "en curso"
+"overlay.tray.stop_all" = "Detener todas las tareas ({count})"
+"overlay.tray.quit" = "Salir"
+
+[answers]
+allow_once = ["permitir", "permitir una vez", "si", "sí", "sí permitir"]
+always_allow = ["permitir siempre", "si siempre", "siempre", "sí siempre"]
+deny = ["no", "denegar", "no permitir", "rechazar"]
+yes = [
+    "abrelo", "claro", "si", "si abrelo", "si por favor", "sí", "sí por favor",
+    "sí ábrelo", "ábrelo",
+]
+no = ["no", "ahora no", "no gracias"]
+
+[stop]
+leads = ["oye", 'por\s+favor']
+verbs = [
+    "para", "detente", "deten", "cancela", "cancelar", "basta", "d[eé]jalo",
+    "olv[ií]dalo",
+]
+tails = ["eso", "esto", 'la\s+tarea', "todo", "ya", 'por\s+favor']
+
+[transcribe]
+asks = ['\btranscri[bp]']
+
+[language_request]
+pin = [
+    '\b(?:h[aá]bla(?:me)?|hablemos|responde(?:me)?|cont[eé]stame|escr[ií]beme)\s+en\s+{language}\b',
+]
+auto = [
+    '\b(?:detecta|sigue)\b[^.!?]{0,30}\bidioma\b',
+    '\bidioma\b[^.!?]{0,20}\bautom[aá]tic',
+]
+
+[advance]
+permission = [
+    "puedes",
+    'tienes\s+(?:mi\s+)?permiso',
+    'te\s+(?:doy\s+permiso|autorizo)',
+    'est[aá]\s+bien\s+(?:si|que)',
+    'si\s+(?:necesitas|hace\s+falta)\b.*\best[aá]\s+bien',
+]
+asking_lead = ["dime", "sabes"]
+asking_if = ["si"]
+asking_you = ["puedes"]
+harmless = ['sin\s+preguntar(?:me)?']
+negation = ['\b(?:no|nunca|sin|nada|tampoco)\b']
+internet_verbs = [
+    "busca(?:r)?", "usa(?:r)?", "navega(?:r)?", "accede(?:r)?",
+    "consulta(?:r)?", "investiga(?:r)?", "entrar?",
+]
+internet_nouns = ["web", "internet", 'en\s+l[ií]nea']
+internet = ['\bacceso\s+a\s+(?:la\s+)?(?:web|internet)\b']
+local_network = ['\bred\s+(?:local|de\s+(?:la\s+)?casa)\b']
+write_verbs = [
+    "cambia(?:r|rlos)?", "edita(?:r)?", "modifica(?:r)?", "escribi?r?",
+    "guarda(?:r)?", "mueve", "mover", "borra(?:r)?", "organiza(?:r)?",
+    "renombra(?:r)?",
+]
+read_verbs = [
+    "lee(?:r)?", "mira(?:r)?", "abri?r?", "accede(?:r)?", "busca(?:r)?",
+    "usa(?:r)?", "revisa(?:r)?", "ver",
+]
+possessives = ["mis?"]
+clause_breaks = ["pero", "aunque"]
+folders = { documentos = "DOCUMENTS", descargas = "DOWNLOAD", escritorio = "DESKTOP", "imágenes" = "PICTURES", imagenes = "PICTURES", fotos = "PICTURES", "música" = "MUSIC", musica = "MUSIC" }
+
+[revoke]
+lead_words = ['por\s+favor', "oye"]
+end_words = ['por\s+favor']
+forget = [
+    '{lead}(?:olvida|revoca|quita(?:le)?|borra|elimina)\s+(?P<all>todos?\s+)?(?:(?:mis|los|el|las)\s+)?(?P<noun>permisos?|acceso)(?:\s+(?:a|de)\s+(?P<kind>internet|(?:la\s+)?red\s+local|archivos))?(?:\s+(?:para|de|a)\s+(?P<name>.+?))?{end}',
+]
+file_kind = ["archivo", "carpeta"]
+permission_nouns = ["permisos?"]
+all_names = ['todas?(?:\s+(?:las\s+)?habilidades)?']
+articles = ["la", "el"]
+skill_words = ["habilidad"]
+
+[speech]
+clause_words = ["y", "pero"]
+cues = [
+    ['\bsuspir|\bsigh', "Ahhh..."],
+    ['\bjadea|\bgasp|\bsorprend', "¡Oh!"],
+    ['\bris(?:it|ill)|\bgiggl', "Ji ji."],
+    ['\bcarcajea|\bríe|\brie\b|\bríen|\blaugh|\bchuckl', "Ja ja ja."],
+    ['\bgru[ñn]e|\brefunfu|\bugh\b|\bgroan', "Ugh."],
+    ['\btarare|\bmmm|\bhmm|\bpiensa|\bponder', "Mmm."],
+    ['garganta|\btose|\btos\b|\bahem', "Ejem."],
+    ['\bbosteza|\byawn', "Aaaah."],
+    ['\bresopla|\bbufa|\bhmph', "Bah."],
+    ['\bsilba|\bwhew|\bphew|\buf\b', "Uf."],
+]
+
+[search]
+filler = [
+    "al", "como", "con", "de", "del", "el", "en", "es", "la", "las", "lo",
+    "los", "mi", "mis", "o", "para", "por", "puedes", "puedo", "que", "quiero",
+    "se", "tu", "tus", "un", "una", "unas", "unos", "y",
+]
+
+# Only imperatives and "ya puedes": their negations are worded differently, so
+# "no desbloquees tu aspecto" or "ya no puedes cambiar" unlocks nothing.
+[appearance]
+version_in_request = ['(?:\bversi[oó]n|\baspecto|\bapariencia)\s*(?:n[uú]mero\s*)?#?\s*(\d+)\b']
+unlock_phrases = [
+    "ya puedes cambiar tu aspecto",
+    "ya puedes cambiar tu apariencia",
+    "ya puedes cambiar de aspecto",
+    "desbloquea tu aspecto",
+    "desbloquea tu apariencia",
+]
+generated_words = ["generad[oa]"]
+
+# Lines that differ by gender, over the neutral line in [messages]. A line
+# varies by the companion's gender (self_*) or by the user's (user_*), not both.
+[gendered_lines."greet.return.ready"]
+self_feminine = "¡Buen{part_suffix}! Lista para cuando quieras."
+self_masculine = "¡Buen{part_suffix}! Listo para cuando quieras."
+
+[gendered_lines."greet.reveal"]
+user_feminine = "¡Bienvenida de vuelta! Mientras no estabas, decidí probar un nuevo look. ¿Qué te parece?"
+user_masculine = "¡Bienvenido de vuelta! Mientras no estabas, decidí probar un nuevo look. ¿Qué te parece?"
+
+# The user saying their gender, in their own words, as a clause of its own.
+[user_gender]
+leads = ['por\s+cierto', "y", 'en\s+realidad', "oye", 'que\s+sepas\s+que']
+tails = ['por\s+cierto']
+feminine = [
+    'soy\s+(?:una\s+)?(?:mujer|chica)',
+    '(?:tr[aá]tame|h[aá]blame)\s+en\s+femenino',
+    'usa\s+(?:el\s+)?femenino\s+conmigo',
+    'mis\s+pronombres\s+son\s+ella',
+]
+masculine = [
+    'soy\s+(?:un\s+)?(?:hombre|chico)',
+    '(?:tr[aá]tame|h[aá]blame)\s+en\s+masculino',
+    'usa\s+(?:el\s+)?masculino\s+conmigo',
+    'mis\s+pronombres\s+son\s+[eé]l',
+]
+neutral = [
+    'soy\s+(?:una\s+persona\s+)?no\s+binari[oae]',
+    '(?:tr[aá]tame|h[aá]blame)\s+en\s+(?:g[eé]nero\s+)?neutro',
+    'mis\s+pronombres\s+son\s+elle',
+]
+mentions = ["mujer", "hombre", "chica", "chico", "femenino", "masculino", "neutro", "género", "genero", "pronombres", "binario", "binaria", "ella", "él", "elle"]

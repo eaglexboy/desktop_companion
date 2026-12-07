@@ -85,3 +85,15 @@ def test_one_word_emphasis_still_keeps_its_word():
 def test_vocal_cues_still_win_over_the_action_list():
     assert to_plain_speech("*laughs* Funny.") == "Ha ha ha. Funny."
     assert to_plain_speech("*giggles* Hi.") == "Hee hee. Hi."
+
+
+def test_an_address_is_named_by_its_site_or_kept():
+    said = (
+        "https://www.example.org/a_b (titled Example) and (see http://x.y/z)."
+    )
+    assert (
+        to_plain_speech(said) == "example.org (titled Example) and (see x.y)."
+    )
+    assert to_plain_speech(said, keep_urls=True) == said
+    wiki = "Read https://en.wikipedia.org/wiki/Linux_(kernel), then stop."
+    assert to_plain_speech(wiki, keep_urls=True) == wiki

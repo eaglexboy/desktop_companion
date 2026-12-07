@@ -60,6 +60,7 @@ import { esc } from "./util.js";
 /**
  * @typedef {object} Language
  * @property {string} home
+ * @property {string} [gender]
  * @property {number | null} fluency
  * @property {Record<string, number>} fluency_by_language
  * @property {number | null} code_switching
@@ -119,6 +120,7 @@ import { esc } from "./util.js";
  * @property {string[]} export_notes
  * @property {Animations | null} animations
  * @property {string[]} [import_notes]
+ * @property {string[]} [model_notes] what a change of model took off the look
  * @property {string} [message]
  */
 
@@ -209,6 +211,7 @@ const ui = {
   lookLock: el("psLookLock", HTMLSelectElement),
   model: el("psModel", HTMLSelectElement),
   langHome: el("psLangHome", HTMLInputElement),
+  gender: el("psGender", HTMLSelectElement),
   fluencyOwn: el("psFluencyOwn", HTMLInputElement),
   fluency: el("psFluency", HTMLInputElement),
   fluencyOut: el("psFluencyOut"),
@@ -247,7 +250,7 @@ const ui = {
   animationsState: el("psAnimationsState"),
   animationsMake: el("psAnimationsMake", HTMLButtonElement),
   importFile: el("psImportFile", HTMLInputElement),
-  importRead: el("psImportRead", HTMLButtonElement),
+  importPick: el("psImportPick", HTMLButtonElement),
   importPanel: el("psImport"),
   importSummary: el("psImportSummary"),
   importName: el("psImportName", HTMLInputElement),
@@ -478,6 +481,7 @@ function readLanguage() {
     if (langTag(r.language)) byLanguage[langTag(r.language)] = r.level;
   return {
     home: langTag(ui.langHome.value),
+    gender: ui.gender.value,
     fluency: ui.fluencyOwn.checked ? levelOf(ui.fluency.value, 100) : null,
     fluency_by_language: byLanguage,
     code_switching: ui.csOwn.checked ? levelOf(ui.cs.value, 0) : null,
@@ -493,6 +497,7 @@ function writeLanguage(lang) {
     code_switching: null,
   };
   ui.langHome.value = l.home;
+  ui.gender.value = l.gender ?? "";
   ui.fluencyOwn.checked = l.fluency !== null;
   ui.fluency.value = String(l.fluency ?? 100);
   langRows = Object.entries(l.fluency_by_language).map(([language, level]) => ({
@@ -583,6 +588,7 @@ function formView(doc) {
     model: doc.model ?? "",
     language: {
       home: doc.language?.home ?? "",
+      gender: doc.language?.gender ?? "",
       fluency: doc.language?.fluency ?? null,
       fluency_by_language: doc.language?.fluency_by_language ?? {},
       code_switching: doc.language?.code_switching ?? null,
@@ -672,7 +678,7 @@ function renderTraits() {
       const v = Math.round(traits[n] ?? 50);
       return `<div class="ps-trait"><span>${esc(n)}</span>
         <input type="range" min="0" max="100" step="1" value="${v}" data-trait="${esc(n)}" aria-label="${esc(n)}">
-        <span class="out">${v}</span></div>`;
+        <input type="number" min="0" max="100" step="1" inputmode="numeric" value="${v}" data-trait="${esc(n)}" aria-label="${esc(n)} value"></div>`;
     })
     .join("");
 }
@@ -1090,6 +1096,7 @@ async function loadList() {
     }
     renderCards();
     refresh();
+    watchBusy();
   } catch (e) {
     say(`Could not load the personalities (${reason(e)}).`, true);
   }
@@ -1148,10 +1155,13 @@ async function save() {
     const newModel = Boolean(form.model) && form.model !== was?.model;
     detail = next;
     writeForm(next);
+    const removed = next.model_notes?.length
+      ? ` ${next.model_notes.join("; ")}.`
+      : "";
     say(
       next.active
-        ? `Saved, and applied to the companion.${newModel ? " The new model takes about half a minute to build." : ""}`
-        : "Saved.",
+        ? `Saved, and applied to the companion.${newModel ? " The new model takes about half a minute to build." : ""}${removed}`
+        : `Saved.${removed}`,
     );
     await loadList();
   } catch (e) {
@@ -1215,6 +1225,16 @@ async function remove() {
 /** True from the moment a swap is asked for until it is active (or has failed): no second one meanwhile. */
 let switching = false;
 
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let busyTimer;
+
+/** A switch this page isn't following (asked for elsewhere, or the page was reloaded): look again until it ends. */
+function watchBusy() {
+  clearTimeout(busyTimer);
+  if (listing?.busy && !switching)
+    busyTimer = setTimeout(() => void loadList(), 3000);
+}
+
 /** The editor's Load button: become the personality that is open. */
 async function loadIt() {
   if (detail) await switchTo(detail.id);
@@ -1232,10 +1252,12 @@ async function switchTo(id) {
       await write("POST", `/api/personalities/${encodeURIComponent(id)}/load`)
     );
     say(answer.message);
-    // The look can take half a minute; look again until it is the active one.
+    // The look can take half a minute, and the voice warms up and greets after it is already
+    // the active one: look again until the brain is done, so the buttons come back.
     for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 3000));
       await loadList();
+      if (listing?.busy) continue;
       if (listing?.active === id) {
         detail = /** @type {Detail} */ (
           await getJson(`/api/personalities/${encodeURIComponent(id)}`)
@@ -1244,13 +1266,11 @@ async function switchTo(id) {
         say(`Now ${detail.display_name}.`);
         return;
       }
-      if (!listing?.busy) {
-        say(
-          "It did not load. The events on the Overview and Logs pages say why.",
-          true,
-        );
-        return;
-      }
+      say(
+        "It did not load. The events on the Overview and Logs pages say why.",
+        true,
+      );
+      return;
     }
   } catch (e) {
     say(reason(e), true);
@@ -1258,6 +1278,7 @@ async function switchTo(id) {
     switching = false;
     renderCards();
     refresh();
+    watchBusy();
   }
 }
 
@@ -1286,18 +1307,19 @@ let importing = null;
 function closeImport() {
   importing = null;
   ui.importPanel.hidden = true;
-  ui.importFile.value = "";
-  ui.importRead.disabled = true;
 }
 
 /** Read the chosen file and show what importing it would make; nothing is created yet. */
 async function readImport() {
   const file = ui.importFile.files?.[0];
   if (!file) return;
+  ui.importFile.value = ""; // so that choosing the same file again reads it again
   if (file.size > IMPORT_LIMIT_BYTES) {
     say("That file is too large to be a personality.", true);
     return;
   }
+  ui.importPick.disabled = true;
+  say(`Reading ${file.name}…`);
   try {
     const data = await toBase64(file);
     const info = /** @type {ImportInfo} */ (
@@ -1322,6 +1344,8 @@ async function readImport() {
     importing = null;
     ui.importPanel.hidden = true;
     say(reason(e), true);
+  } finally {
+    ui.importPick.disabled = false;
   }
 }
 
@@ -1485,9 +1509,8 @@ export function initPersonalities() {
     renderLangRows();
     refresh();
   });
-  ui.importFile.onchange = () =>
-    (ui.importRead.disabled = !ui.importFile.files?.length);
-  ui.importRead.onclick = () => void readImport();
+  ui.importPick.onclick = () => ui.importFile.click();
+  ui.importFile.onchange = () => void readImport();
   ui.importDo.onclick = () => void doImport();
   ui.importCancel.onclick = closeImport;
   ui.voiceUpload.onclick = () => void uploadVoice();
@@ -1544,6 +1567,7 @@ export function initPersonalities() {
     ui.lookLock,
     ui.model,
     ui.langHome,
+    ui.gender,
     ui.fluencyOwn,
     ui.fluency,
     ui.csOwn,
@@ -1571,10 +1595,20 @@ export function initPersonalities() {
   ui.traits.addEventListener("input", (event) => {
     const t = event.target;
     if (!(t instanceof HTMLInputElement) || !t.dataset.trait) return;
-    traits[t.dataset.trait] = Number(t.value);
-    const out = t.parentElement?.querySelector(".out");
-    if (out) out.textContent = t.value;
+    // An emptied or half-typed box keeps the last value until there is a number again.
+    if (t.value === "") return;
+    const value = Math.min(100, Math.max(0, Math.round(Number(t.value))));
+    traits[t.dataset.trait] = value;
+    // Keep the slider and the box together, without rewriting the one being used.
+    for (const other of t.parentElement?.querySelectorAll("input") ?? [])
+      if (other !== t) other.value = String(value);
     refresh();
+  });
+  // Leaving the box shows the value that was kept (in range, whole).
+  ui.traits.addEventListener("change", (event) => {
+    const t = event.target;
+    if (!(t instanceof HTMLInputElement) || !t.dataset.trait) return;
+    t.value = String(Math.round(traits[t.dataset.trait] ?? 50));
   });
   ui.notes.addEventListener("input", (event) => {
     const t = event.target;

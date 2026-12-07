@@ -219,11 +219,9 @@ function render(d) {
           m.raw == null
             ? ""
             : `<details class="rawmsg" data-id="${m.id}"${openRaw.has(m.id) ? " open" : ""}><summary>raw response${wasCleaned(m.raw, m.text) ? " · cleaned" : ""}</summary>${compareHtml(m.raw, m.text)}</details>`;
-        // A language column; right-to-left languages flow right-to-left (dir="auto" for the rest).
+        // A language column; a right-to-left message flows right-to-left (dir="auto" for the rest).
         const lang = m.language ? esc(m.language) : "";
-        const dir = /^(ar|he|fa|ur)(-|$)/.test(m.language || "")
-          ? "rtl"
-          : "auto";
+        const dir = m.rtl ? "rtl" : "auto";
         return `<div class="msg ${esc(m.role)}"><small>${esc(m.role)} · ${fmtTime(m.ts)}${m.language ? " · " + lang : ""}${m.provider ? " · " + esc(m.provider) : ""}${m.escalated ? " · escalated" : ""}</small><span dir="${dir}"${lang ? ` lang="${lang}"` : ""}>${esc(m.text)}</span>${raw}</div>`;
       })
       .join("") || '<span class="muted">no messages</span>';

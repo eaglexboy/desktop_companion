@@ -73,7 +73,9 @@ The Brain daemon and asset pipeline are platform-independent; the rows marked *r
 | Blender | 4.5 LTS+ | 5.0.1 | Headless parametric `.glb` avatar generation |
 | Piper TTS | 1.2.0+ | — | Local offline text-to-speech |
 | Rhubarb Lip Sync | 1.13.0+ | — | Audio-to-viseme phoneme analysis |
-| Bubblewrap (`bwrap`) | 0.8.0+ | — | Sandboxed script/skill execution (V2+) |
+| Bubblewrap (`bwrap`) | 0.8.0+ | — | Sandboxed script/skill execution |
+| slirp4netns | — | 1.3.3 (tested) | Isolated network for sandboxed skills granted network access |
+| strace | — | 6.19 (tested) | Audit of the files and programs sandboxed skills use |
 | Qt *(reference stack)* | 6.8+ LTS | — | Reference overlay client (`QtQuick3D`, `LayerShellQt`, C++20) |
 | KDE Plasma *(reference stack)* | 6, Wayland | — | Reference desktop sensing adapter (`adapters/kwin/`) |
 
@@ -114,7 +116,8 @@ A new instance needs no setup beyond `config.toml` (see `config.example.toml`) b
 * [`docs/DESIGN_AVATAR_EVOLUTION_FLOW.md`](docs/DESIGN_AVATAR_EVOLUTION_FLOW.md) — how and when the avatar's appearance changes.
 * [`docs/ADR_NETWORK_AND_MOBILE_STRATEGY.md`](docs/ADR_NETWORK_AND_MOBILE_STRATEGY.md) — multi-client network and mobile roadmap.
 * [`docs/ADR_AUTONOMOUS_VOICE_SELECTION.md`](docs/ADR_AUTONOMOUS_VOICE_SELECTION.md) — autonomous voice evolution and cloning roadmap.
-* [`docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md`](docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md) — skills and sub-agent orchestration roadmap (adopts the open Agent Skills standard).
+* [`docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md`](docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md) — skills and sub-agent orchestration (adopts the open Agent Skills standard).
+* [`docs/ADR_ACTIVE_WINDOW_READING.md`](docs/ADR_ACTIVE_WINDOW_READING.md) — the companion reading the window the user is working in (file, accessibility, then a picture read by a vision model, OCR last), on every platform through small adapters (proposed, not built).
 * [`docs/ADR_MCP_INTEGRATION.md`](docs/ADR_MCP_INTEGRATION.md) — Model Context Protocol client, deferred to V2+.
 * [`docs/ADR_GENERATED_BODIES.md`](docs/ADR_GENERATED_BODIES.md) — model-written Blender body scripts (sandboxed), deferred to V2+.
 * [`docs/ADR_PERSONALITY_PROFILES.md`](docs/ADR_PERSONALITY_PROFILES.md) — saved characters: description, look and look lock, voice and speech-engine order, memory, and the Admin app's Personalities page.
@@ -146,7 +149,7 @@ The core daemon, IPC protocol, and asset contracts are platform-agnostic by desi
 * **Brain Daemon (`brain/`):** configuration hot-reload, dual-tier local/cloud LLM routing, personality evolution & reflection, pluggable STT/TTS, Blender asset orchestration, window-presence/placement algorithms, WebSocket IPC hub.
 * **Parametric Asset Generator (`blender/`):** headless procedural `LookSpec` → rigged, viseme-capable, animated `.glb` pipeline (targets Blender 5.0.1; 4.5 LTS+ compatibility floor).
 * **Voice:** user-configured default voice model with per-call voice overrides supported by the daemon.
-* **Networking:** binds strictly to local loopback (`127.0.0.1:8765`), secured against browser-origin hijacking; protocol is "network-ready" (dual local-path/HTTP URL fields) for future phases.
+* **Networking:** binds strictly to local loopback (`127.0.0.1:8765`), secured against browser-origin hijacking, with an access token required on every request (the overlay and the Admin app read it from `~/.config/deskmate/auth_token`; each browser signs in to the Admin app once, using the token shown by `python -m brain.auth`); protocol is "network-ready" (dual local-path/HTTP URL fields) for future phases.
 * **Configuration:** `$XDG_CONFIG_HOME/deskmate/config.toml` with live, zero-downtime hot reload, edited by hand or through the Admin app's Settings page (validated, comments kept, secrets never shown).
 * **Deployment:** user-level systemd units and install/sync scripts.
 
@@ -159,4 +162,4 @@ The core daemon, IPC protocol, and asset contracts are platform-agnostic by desi
 * **Network & mobile multi-client access** ([`docs/ADR_NETWORK_AND_MOBILE_STRATEGY.md`](docs/ADR_NETWORK_AND_MOBILE_STRATEGY.md)) — private mesh exposure (Tailscale/WireGuard) with per-device bearer tokens, then a zero-install mobile PWA client (Three.js/WebGL) for interacting with the same companion from other devices, with the Brain daemon remaining the single source of truth.
 * **Autonomous voice selection & cloning** ([`docs/ADR_AUTONOMOUS_VOICE_SELECTION.md`](docs/ADR_AUTONOMOUS_VOICE_SELECTION.md)) — the companion evolves its voice alongside its visual appearance during autonomous redesigns, choosing between preset voice personas or cloned voices, subject to user-configured safeguards.
 * **Skills & sub-agent orchestration** ([`docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md`](docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md)) — a 3-track model for extending the companion beyond conversation: deterministic sandboxed script pipelines, single-turn tool calls, and autonomous multi-turn sub-agents (e.g. "audit this repo and fix the tests") coordinated through an Inference Capacity Governor so background work never starves the interactive voice/chat loop.
-* **Dedicated settings UI** — *done:* the Admin app's Settings page, a graphical alternative to direct `config.toml` editing. Still to come: adding or removing whole entries (a new voice engine or LLM backend) from the page.
+* **Dedicated settings UI** — the Admin app's Settings page, a graphical alternative to direct `config.toml` editing. Still to come: adding or removing whole entries (a new voice engine or LLM backend) from the page.

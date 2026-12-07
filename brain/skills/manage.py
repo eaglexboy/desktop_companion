@@ -3,6 +3,14 @@
     python -m brain.skills.manage list
     python -m brain.skills.manage enable|disable|pin|unpin <skill>
     python -m brain.skills.manage alias <skill> <short-name>
+    python -m brain.skills.manage permissions [<skill>]
+    python -m brain.skills.manage forget <skill>
+    python -m brain.skills.manage forget-program <program>
+    python -m brain.skills.manage vet|unvet <skill>
+    python -m brain.skills.manage ask-test
+    python -m brain.skills.manage read-approval "<a request>"
+    python -m brain.skills.manage search "<a request>" [--all]
+    python -m brain.skills.manage recall <queries.toml>
 
 `<skill>` is `source/name`, a unique bare name, or an alias. The rules here are
 shared by the CLI and `POST /api/skills/state` so they cannot drift apart:
@@ -11,6 +19,14 @@ shared by the CLI and `POST /api/skills/state` so they cannot drift apart:
   * Enabling needs a confirmation (typed or clicked, never spoken). A `flagged`
     skill needs its name typed. Disabling needs none.
   * Pinning needs the skill to be enabled, and there is a cap on pins.
+  * `permissions` lists what skills are always allowed (brain/skills/permissions.py)
+    and `forget` takes it back. `ask-test` has the running companion show a
+    sample question, which grants nothing.
+  * `read-approval` shows what the companion would take a request to approve in
+    advance (brain/skills/advance.py). It asks and grants nothing.
+  * `search` shows what the companion's skill search finds for a request and
+    what it would do about it (brain/skills/search.py); `recall` measures how
+    often the right skill is among the top results for a file of queries.
   * Nothing the model says reaches this module (docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md,
     invariant 3), and a test keeps it that way.
 """
@@ -24,14 +40,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from brain.skills import context
+import httpx
+
+from brain import auth
+from brain.skills import advance, context
 from brain.skills.agentskills import (
+    MAX_DESCRIPTION_LENGTH,
     AgentSkill,
     discover,
     display_names,
     read_provenance,
     skill_id,
 )
+from brain.skills.audit import AuditLog
+from brain.skills.permissions import (
+    ANY_SKILL,
+    STEP_PROGRAM,
+    VETTED,
+    VETTED_TARGET,
+    PermissionStore,
+    fingerprint,
+)
+from brain.skills.search import Entry, Index, decide, parse_tags
 from brain.skills.state import SkillState, SkillStateStore
 
 CHANGERS = ("cli", "api", "overlay")
@@ -93,6 +123,24 @@ def build_views(
             )
         )
     return views
+
+
+def search_entries(
+    views: list[SkillView], *, enabled_only: bool = True
+) -> list[Entry]:
+    """What search looks at for each skill (brain/skills/search.py). Disabled
+    skills are left out unless a measurement asks for all of them."""
+    return [
+        Entry(
+            v.id,
+            v.alias or v.display,
+            v.skill.description[:MAX_DESCRIPTION_LENGTH],
+            str(read_provenance(v.skill.path).get("category") or ""),
+            parse_tags(v.skill.metadata.get("deskmate.tags")),
+        )
+        for v in views
+        if v.enabled or not enabled_only
+    ]
 
 
 def resolve(views: list[SkillView], ref: str) -> SkillView:
@@ -177,6 +225,71 @@ def change_state(
         alias=new_alias,
         changed_by=changed_by,
     )
+
+
+def set_vetted(
+    permissions: PermissionStore,
+    views: list[SkillView],
+    ref: str,
+    *,
+    vetted: bool,
+    confirm_text: str = "",
+) -> SkillView:
+    """Marks a flagged skill as reviewed by the user (or takes the mark back,
+    and with it every "Always allow" saved for it).
+    Marking needs the skill's name typed, and holds for its files as they are
+    now. Never reachable by a model."""
+    view = resolve(views, ref)
+    if not vetted:
+        if view.tier == "flagged":
+            # what was saved was saved on the strength of the mark
+            permissions.revoke(view.id)
+        else:
+            permissions.revoke(view.id, tool=VETTED)
+        return view
+    if view.tier != "flagged":
+        raise StateChangeError(
+            f"{view.id} is not flagged: it is already offered 'Always allow'"
+        )
+    if confirm_text.strip().lower() != view.skill.name.lower():
+        raise StateChangeError(
+            f"type the skill's name, {view.skill.name!r}, to say you reviewed it"
+        )
+    if view.skill.path is None:
+        raise StateChangeError(f"{view.id} has no folder to review")
+    permissions.add(
+        view.id, [(VETTED, VETTED_TARGET)], fingerprint(view.skill.path)
+    )
+    return view
+
+
+def _vet(settings: Any, views: list[SkillView], action: str, ref: str) -> int:
+    permissions = PermissionStore(settings.personality_db_path)
+    try:
+        typed = ""
+        view = resolve(views, ref)
+        if action == "vet" and view.tier == "flagged":
+            print(f"{view.id} is FLAGGED: " + _why_flagged(view))
+            print(
+                f"Its files are in {view.skill.path}. Read them before you vouch for them."
+            )
+            typed = _ask(
+                f"Type the skill's name ({view.skill.name}) to allow 'Always allow' for it, anything else cancels: "
+            )
+        view = set_vetted(
+            permissions, views, ref, vetted=action == "vet", confirm_text=typed
+        )
+        AuditLog(settings.skill_audit_dir).write(
+            "skill.vetted", skill=view.id, vetted=action == "vet", by="cli"
+        )
+        print(
+            f"{view.id}: vetted until its files change"
+            if action == "vet"
+            else f"{view.id}: no longer vetted; its saved 'Always allow' answers are cleared"
+        )
+        return 0
+    finally:
+        permissions.close()
 
 
 def summarize(
@@ -278,27 +391,209 @@ def _why_flagged(view: SkillView) -> str:
     return ", ".join(bits) or "see .source"
 
 
+def _installed_id(settings: Any, ref: str) -> str:
+    """The id for `ref`; an uninstalled skill is named by its id as it stands."""
+    skills, _rejected = discover(settings.skills_dir)
+    try:
+        return resolve(build_views(settings.skills_dir, skills, {}), ref).id
+    except StateChangeError:
+        return ref
+
+
+def _forget_program(settings: Any, name: str) -> int:
+    """Takes back "Always allow" for a program on task steps."""
+    store = PermissionStore(settings.personality_db_path)
+    try:
+        removed = store.revoke(ANY_SKILL, tool=STEP_PROGRAM, target=name)
+    finally:
+        store.close()
+    AuditLog(settings.skill_audit_dir).write(
+        "permission.revoked",
+        skill=ANY_SKILL,
+        program=name,
+        removed=removed,
+        by="cli",
+    )
+    print(
+        f"{name}: its steps are asked about again"
+        if removed
+        else f"{name} was not always allowed"
+    )
+    return 0
+
+
+def _permissions(settings: Any, action: str, ref: str | None) -> int:
+    store = PermissionStore(settings.personality_db_path)
+    try:
+        skill = _installed_id(settings, ref) if ref else None
+        if action == "forget":
+            assert skill is not None
+            removed = store.revoke(skill)
+            AuditLog(settings.skill_audit_dir).write(
+                "permission.revoked", skill=skill, removed=removed, by="cli"
+            )
+            print(f"{skill}: forgot {removed} permission(s)")
+            return 0
+        found = store.list(skill)
+        for p in found:
+            print(f"{p.skill_id}  {p.tool_name}  {p.target}")
+        if not found:
+            print("no skill is always allowed anything")
+        return 0
+    finally:
+        store.close()
+
+
+def _ask_test(settings: Any) -> int:
+    token = auth.TokenSource(auth.token_path(settings)).current()
+    url = f"http://127.0.0.1:{settings.server.port}/api/skills/permissions/test"
+    print("Asking: answer on the companion (Ctrl+C stops waiting here)...")
+    try:
+        reply = httpx.post(
+            url,
+            headers=auth.bearer_headers(token),
+            timeout=httpx.Timeout(10.0, read=None),
+        )
+        reply.raise_for_status()
+    except httpx.HTTPError as exc:
+        print(f"could not ask the companion: {exc}", file=sys.stderr)
+        return 1
+    answer = reply.json()
+    print(f"answer: {answer['decision']} ({answer['how']})")
+    return 0
+
+
+def _read_approval(request: str) -> int:
+    read = advance.read_request(request)
+    found = [
+        *(f"read {p}" for p in read.read_paths),
+        *(f"read and change {p}" for p in read.write_paths),
+        *(["use the internet"] if read.network else []),
+        *(["reach your local network"] if read.local_network else []),
+    ]
+    print("\n".join(found) or "no approval read: the task would ask as usual")
+    return 0
+
+
+def _search(
+    settings: Any, views: list[SkillView], query: str, *, all_skills: bool
+) -> int:
+    cfg = settings.skills
+    index = Index(search_entries(views, enabled_only=not all_skills))
+    hits = index.search(query, limit=cfg.search_top_k)
+    decision = decide(
+        hits,
+        winner_margin=cfg.winner_margin,
+    )
+    by_id = {v.id: v for v in views}
+    for h in hits:
+        print(f"{h.score:8.3f}  {h.skill_id}  {by_id[h.skill_id].stub}")
+    verdict = {
+        "none": "no candidate",
+        "selected": f"selected {decision.skill_id}",
+        "choose": "a model would choose between these",
+    }[decision.kind]
+    print(f"\n{verdict}")
+    return 0
+
+
+def _recall(settings: Any, views: list[SkillView], path: str) -> int:
+    """recall@k over every installed skill (enabled or not) for the queries in
+    a TOML file of `[[query]]` tables with `text` and `expect` (a skill id, or a list when several fit).
+    """
+    import tomllib
+
+    queries = tomllib.loads(Path(path).read_text(encoding="utf-8")).get(
+        "query", []
+    )
+    if not queries:
+        print("no [[query]] tables in that file", file=sys.stderr)
+        return 1
+    index = Index(search_entries(views, enabled_only=False))
+    k = settings.skills.search_top_k
+    found = 0
+    for q in queries:
+        ids = [h.skill_id for h in index.search(q["text"], limit=k)]
+        wanted = q["expect"]
+        wanted = [wanted] if isinstance(wanted, str) else list(wanted)
+        ok = any(w in ids for w in wanted)
+        found += ok
+        print(
+            f"{'hit ' if ok else 'MISS'}  {' | '.join(wanted)}  <-  {q['text']}"
+        )
+    print(
+        f"\nrecall@{k}: {found}/{len(queries)} = {found / len(queries):.3f} "
+        f"over {len(index)} skills"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m brain.skills.manage",
         description=(__doc__ or "").split("\n\n")[0],
     )
     ap.add_argument(
-        "action", choices=["list", "enable", "disable", "pin", "unpin", "alias"]
+        "action",
+        choices=[
+            "list",
+            "enable",
+            "disable",
+            "pin",
+            "unpin",
+            "alias",
+            "permissions",
+            "forget",
+            "forget-program",
+            "vet",
+            "unvet",
+            "ask-test",
+            "read-approval",
+            "search",
+            "recall",
+        ],
     )
     ap.add_argument("skill", nargs="?")
     ap.add_argument(
         "alias_name", nargs="?", help="for `alias`; an empty string clears it"
     )
+    ap.add_argument(
+        "--all",
+        action="store_true",
+        help="for `search`: include skills that are not enabled",
+    )
     args = ap.parse_args(argv)
+    if args.action == "read-approval":
+        if not args.skill:
+            ap.error("a request, in quotes, is required")
+        return _read_approval(args.skill)
 
-    from brain.config import load_settings
+    from brain.config import load_service_environment, load_settings
 
+    load_service_environment()
     settings = load_settings()
+    if args.action == "ask-test":
+        return _ask_test(settings)
+    if args.action == "forget-program":
+        if not args.skill:
+            ap.error("a program's name is required")
+        return _forget_program(settings, args.skill)
+    if args.action in ("permissions", "forget"):
+        if args.action == "forget" and not args.skill:
+            ap.error("a skill is required")
+        return _permissions(settings, args.action, args.skill)
     skills, _rejected = discover(settings.skills_dir)
     store = SkillStateStore(settings.personality_db_path)
     views = build_views(settings.skills_dir, skills, store.all())
     try:
+        if args.action in ("search", "recall"):
+            if not args.skill:
+                ap.error(
+                    "a query (search) or a queries file (recall) is required"
+                )
+            if args.action == "recall":
+                return _recall(settings, views, args.skill)
+            return _search(settings, views, args.skill, all_skills=args.all)
         if args.action == "list":
             meter = summarize(
                 settings.skills, settings.llm.smallest_context_tokens(), views
@@ -315,6 +610,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if not args.skill:
             ap.error("a skill is required")
+        if args.action in ("vet", "unvet"):
+            return _vet(settings, views, args.action, args.skill)
         kwargs: dict[str, Any] = {}
         if args.action == "enable":
             view = resolve(views, args.skill)
@@ -341,12 +638,23 @@ def main(argv: list[str] | None = None) -> int:
             max_pinned=settings.skills.max_pinned,
             **kwargs,
         )
+        AuditLog(settings.skill_audit_dir).write(
+            "skill.state",
+            skill=state.skill_id,
+            enabled=state.enabled,
+            pinned=state.pinned,
+            alias=state.alias,
+            by="cli",
+        )
         print(
             f"{state.skill_id}: enabled={state.enabled} pinned={state.pinned}"
             + (f" alias={state.alias}" if state.alias else "")
         )
         return 0
     except StateChangeError as exc:
+        AuditLog(settings.skill_audit_dir).write(
+            "skill.state_refused", skill=args.skill, by="cli", reason=str(exc)
+        )
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     finally:

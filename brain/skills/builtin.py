@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from brain.language import language_name
+from brain.agents.request import current_request
+from brain.language import language_name, mentions_gender
 from brain.personality import pins
 from brain.skills.registry import Param, Skill, SkillRegistry
 from brain.skills.transcribe import resolve_audio
@@ -35,7 +36,7 @@ def gesture_intensity(state: Any) -> float:
         )
     except (
         Exception
-    ):  # noqa: BLE001 -- a malformed mood must not break the skill
+    ):  # noqa: BLE001 - a cosmetic hint; any failure reading the mood means the resting value
         return 0.5
     return max(0.0, min(1.0, 0.5 + lift / 100.0))
 
@@ -105,6 +106,19 @@ async def _get_language(_args: dict[str, Any], state: Any) -> str:
     )
 
 
+async def _set_user_gender(args: dict[str, Any], state: Any) -> str:
+    # The user's words must at least be about it: a gender is never guessed.
+    request = current_request()
+    if request is None or not mentions_gender(request.text):
+        return "not changed: the user did not say what their gender is"
+    value = str(args["gender"]).strip().lower()
+    try:
+        state.language.set_user_gender(value)
+    except ValueError:
+        return f"unknown gender {value!r}"
+    return f"the user is addressed as {value} from now on"
+
+
 async def _load_personality(args: dict[str, Any], state: Any) -> str:
     _, text = state.personalities.start_load(str(args["name"]))
     return text
@@ -145,7 +159,111 @@ async def _transcribe_audio(args: dict[str, Any], state: Any) -> str:
     return f"queued {audio.name}" if audio else f"no audio file {name!r}"
 
 
+NOT_STARTED = "not started: "
+
+
+async def _start_task(args: dict[str, Any], state: Any) -> str:
+    from brain.agents.manager import TaskRefused
+    from brain.agents.request import current_request
+
+    try:
+        task = state.tasks.start(args["goal"], request=current_request())
+    except TaskRefused as exc:
+        return f"{NOT_STARTED}{exc}"
+    note = state.tasks.outlook(task)
+    return f"started {task.task_id}" + (f" ({note})" if note else "")
+
+
+def _plan_line(plan: dict) -> str:
+    parts = ", ".join(f"{t['goal'][:50]} {t['status']}" for t in plan["tasks"])
+    return (
+        f"{plan['plan_id']} {plan['status']}: {plan['goal_description'][:80]} - "
+        f"{plan['completed_tasks']} of {plan['total_tasks']} tasks done ({parts})"
+    )
+
+
+async def _task_status(args: dict[str, Any], state: Any) -> str:
+    if args.get("task"):
+        plan_id = state.tasks.plan_id_of(args["task"])
+        if plan_id is not None:
+            return _plan_line(state.tasks.plan_view(plan_id))
+        task = state.tasks.get(args["task"])
+        if task is None:
+            return f"no task {args['task']!r}"
+        shown = [task]
+    else:
+        shown = state.tasks.recent(5)
+    if not shown:
+        return "no tasks yet"
+    return "; ".join(
+        f"{t.task_id} {t.status}: {t.goal[:80]}"
+        + (f" -> {t.summary[:120]}" if t.summary else "")
+        + (f" ({t.error[:120]})" if t.error else "")
+        for t in shown
+    )
+
+
+async def _cancel_task(args: dict[str, Any], state: Any) -> str:
+    if args.get("task"):
+        ident = args["task"]
+        plan_id = state.tasks.plan_id_of(ident)
+        done = (
+            state.tasks.cancel_plan(plan_id)
+            if plan_id is not None
+            else state.tasks.cancel(ident)
+        )
+        stopped = [plan_id or ident] if done else []
+    else:
+        running = [t.task_id for t in state.tasks.running()]
+        state.tasks.cancel_all()
+        stopped = running
+    return (
+        f"cancelled {', '.join(stopped)}" if stopped else "nothing was running"
+    )
+
+
+# How the companion hands a job to a helper that uses the user's installed skills, and keeps track of it.
+# They stay available whenever an installed skill is enabled, whatever `[skills] disabled` lists.
+DELEGATION = frozenset({"start_task", "task_status", "cancel_task"})
+
+
 def register_builtin(registry: SkillRegistry) -> None:
+    registry.register(
+        Skill(
+            "start_task",
+            "hand a job that needs several steps (using the user's installed skills, running programs, "
+            "reading files) to a helper that works on it in the background while you keep talking; "
+            "say briefly that you are on it. Only when the user asks for such a job",
+            _start_task,
+            (
+                Param(
+                    "goal",
+                    "what the user wants done, in their words",
+                    max_chars=1000,
+                ),
+            ),
+        )
+    )
+    registry.register(
+        Skill(
+            "task_status",
+            "check how the background jobs are going, one job or the latest few",
+            _task_status,
+            (
+                Param(
+                    "task", "a job id; leave out for the latest", required=False
+                ),
+            ),
+        )
+    )
+    registry.register(
+        Skill(
+            "cancel_task",
+            "stop a background job, or all of them, when the user says to stop",
+            _cancel_task,
+            (Param("task", "a job id; leave out to stop all", required=False),),
+        )
+    )
     registry.register(
         Skill(
             "gesture",
@@ -225,6 +343,15 @@ def register_builtin(registry: SkillRegistry) -> None:
             "stop talking in a fixed language and follow whichever language the user writes in "
             "again; use when they ask you to go back to automatic or to detect their language",
             _auto_language,
+        )
+    )
+    registry.register(
+        Skill(
+            "set_user_gender",
+            "remember the user's own gender (feminine, masculine or neutral) for languages that "
+            "need it; use only when the user tells you theirs, never from a name or a guess",
+            _set_user_gender,
+            (Param("gender", "feminine, masculine or neutral"),),
         )
     )
     registry.register(

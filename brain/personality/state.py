@@ -18,6 +18,7 @@ to work at all.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
@@ -56,6 +57,7 @@ AGENT_STATE_KEYS = (
     "language_pin",  # a language the user asked for, or absent for auto-detect
     "last_language",  # the language of the most recent turn
     "active_personality",  # id of the loaded personality profile, or absent
+    "user_gender",  # what the user said theirs is, or absent for neutral
 )
 
 _SCHEMA = """
@@ -90,6 +92,12 @@ CREATE TABLE IF NOT EXISTS interactions (
 CREATE TABLE IF NOT EXISTS reply_raw (
     interaction_id INTEGER PRIMARY KEY REFERENCES interactions(id),
     raw TEXT NOT NULL
+);
+-- The actions an assistant turn took (skill name and arguments), so the conversation shown to the
+-- model later says what was actually done, not only what was said.
+CREATE TABLE IF NOT EXISTS reply_actions (
+    interaction_id INTEGER PRIMARY KEY REFERENCES interactions(id),
+    actions TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,6 +144,20 @@ class MemoryNote:
     id: int
     ts: float
     note: str
+
+
+def _brief_actions(actions: list[dict]) -> list[dict]:
+    """Skill names and arguments, long text cut: enough to show what was done."""
+    return [
+        {
+            "skill": str(a.get("skill", ""))[:80],
+            "args": {
+                str(k)[:40]: v[:300] if isinstance(v, str) else v
+                for k, v in (a.get("args") or {}).items()
+            },
+        }
+        for a in actions[:10]
+    ]
 
 
 class PersonalityStore:
@@ -528,6 +550,7 @@ class PersonalityStore:
         escalated: bool = False,
         raw_text: str | None = None,
         language: str | None = None,
+        actions: list[dict] | None = None,
     ) -> int:
         """Returns the new row's id. `raw_text` is the model's reply as it came
         back, kept next to the cleaned `text` for comparison on the status
@@ -543,6 +566,11 @@ class PersonalityStore:
                     "INSERT INTO reply_raw(interaction_id, raw) VALUES (?, ?)",
                     (interaction_id, raw_text[:RAW_REPLY_MAX_CHARS]),
                 )
+            if actions:
+                self._conn.execute(
+                    "INSERT INTO reply_actions(interaction_id, actions) VALUES (?, ?)",
+                    (interaction_id, json.dumps(_brief_actions(actions))),
+                )
         assert interaction_id is not None  # an INSERT always sets it
         return interaction_id
 
@@ -554,12 +582,17 @@ class PersonalityStore:
         dropped (a new conversation, not a continuation), and the window
         always starts on a user turn since some providers reject otherwise."""
         rows = self._conn.execute(
-            "SELECT role, text FROM interactions WHERE ts >= ? ORDER BY id DESC LIMIT ?",
+            "SELECT i.role, i.text, a.actions FROM interactions i "
+            "LEFT JOIN reply_actions a ON a.interaction_id = i.id "
+            "WHERE i.ts >= ? ORDER BY i.id DESC LIMIT ?",
             (time.time() - max_age_s, limit),
         ).fetchall()
-        messages = [
-            {"role": r["role"], "content": r["text"]} for r in reversed(rows)
-        ]
+        messages = []
+        for r in reversed(rows):
+            message = {"role": r["role"], "content": r["text"]}
+            if r["actions"]:
+                message["do"] = json.loads(r["actions"])
+            messages.append(message)
         while messages and messages[0]["role"] != "user":
             messages.pop(0)
         return messages

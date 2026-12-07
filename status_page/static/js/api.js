@@ -15,13 +15,24 @@ export class ApiError extends Error {
 }
 
 /**
+ * `fetch`, but a "sign in first" answer takes the browser to the sign-in page.
+ * @param {string} url
+ * @param {RequestInit} init
+ */
+async function signedFetch(url, init) {
+  const response = await fetch(url, init);
+  if (response.status === 401) location.assign("/login");
+  return response;
+}
+
+/**
  * A JSON answer. Throws on a status that is not 2xx so a caller can say "unreachable".
  * @template T
  * @param {string} url
  * @returns {Promise<T>}
  */
 export async function getJson(url) {
-  const response = await fetch(url, { cache: "no-store" });
+  const response = await signedFetch(url, { cache: "no-store" });
   if (!response.ok)
     throw new ApiError(`HTTP ${response.status}`, response.status);
   return /** @type {T} */ (await response.json());
@@ -50,7 +61,7 @@ function reason(data, status) {
  * @returns {Promise<T>}
  */
 export async function write(method, url, body) {
-  const response = await fetch(url, {
+  const response = await signedFetch(url, {
     method,
     headers: { "Content-Type": "application/json", "X-Deskmate-Admin": "1" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -74,7 +85,7 @@ export async function write(method, url, body) {
  * @returns {Promise<{ blob: Blob, engine: string }>}
  */
 export async function writeForBlob(url, body) {
-  const response = await fetch(url, {
+  const response = await signedFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Deskmate-Admin": "1" },
     body: JSON.stringify(body),

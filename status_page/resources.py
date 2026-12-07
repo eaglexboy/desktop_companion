@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import sqlite3
 import time
 import urllib.request
@@ -28,6 +29,9 @@ DEFAULT_RETENTION_DAYS = 14.0
 MAX_POINTS = 600  # per series, per history request
 MAX_BODY = 1_000_000  # the most a sidecar may answer with
 CARD = "gpu card"  # the pseudo-process that holds whole-card GPU numbers
+RECENT_S = 1_800.0  # how far back the Overview's "recent CPU usage" line goes
+MAX_CORES = 512
+MAX_TEMPS = 128
 
 # What the history page can chart: metric -> (column, label, unit)
 METRICS = {
@@ -66,6 +70,8 @@ CREATE TABLE IF NOT EXISTS samples (
 );
 CREATE INDEX IF NOT EXISTS samples_ts ON samples (ts);
 CREATE INDEX IF NOT EXISTS samples_proc_ts ON samples (proc, ts);
+CREATE TABLE IF NOT EXISTS system_cpu (ts REAL NOT NULL, source TEXT NOT NULL, cpu_pct REAL);
+CREATE INDEX IF NOT EXISTS system_cpu_source_ts ON system_cpu (source, ts);
 """
 _ADDED_COLUMNS = ("gpu_util_pct REAL", "gpu_temp_c REAL", "gpu_power_w REAL")
 
@@ -226,6 +232,97 @@ def history(
     return out
 
 
+# --- the whole machines ---------------------------------------------------------------
+
+
+def _num(value) -> float | None:
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    return value if ok and math.isfinite(value) else None
+
+
+def clean_system(raw) -> dict | None:
+    """A sidecar's "system" object with only the known fields, each of the right type (a sidecar is
+    another machine's code), or None if there is nothing in it."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict = {}
+    for key in (
+        "cpu_count",
+        "cpu_pct",
+        "mem_total_mb",
+        "mem_used_mb",
+        "mem_cache_mb",
+        "mem_zfs_mb",
+        "mem_free_mb",
+    ):
+        if (value := _num(raw.get(key))) is not None:
+            out[key] = value
+    if isinstance(raw.get("cpu_model"), str):
+        out["cpu_model"] = raw["cpu_model"][:200]
+    cores = raw.get("core_pct")
+    if isinstance(cores, list) and all(_num(c) is not None for c in cores):
+        out["core_pct"] = cores[:MAX_CORES]
+    temps = raw.get("temps")
+    if isinstance(temps, list):
+        out["temps"] = [
+            {"label": str(t.get("label", ""))[:40], "c": t["c"]}
+            for t in temps[:MAX_TEMPS]
+            if isinstance(t, dict) and _num(t.get("c")) is not None
+        ]
+    return out or None
+
+
+def record_system(
+    path: Path,
+    systems: dict[str, dict],
+    now: float | None = None,
+    retention_s: float | None = None,
+) -> None:
+    """Append each source's overall CPU use, and drop what is older than the retention."""
+    now = time.time() if now is None else now
+    retention_s = (
+        DEFAULT_RETENTION_DAYS * 86_400 if retention_s is None else retention_s
+    )
+    conn = _connect(path)
+    try:
+        with conn:
+            conn.executemany(
+                "INSERT INTO system_cpu (ts, source, cpu_pct) VALUES (?, ?, ?)",
+                [
+                    (now, source, s["cpu_pct"])
+                    for source, s in systems.items()
+                    if s.get("cpu_pct") is not None
+                ],
+            )
+            conn.execute(
+                "DELETE FROM system_cpu WHERE ts < ?", (now - retention_s,)
+            )
+    finally:
+        conn.close()
+
+
+def recent_cpu(
+    path: Path, now: float | None = None, window_s: float = RECENT_S
+) -> dict[str, list]:
+    """Per source, the overall CPU use of the last `window_s`: [[ts, percent], ...]."""
+    now = time.time() if now is None else now
+    conn = _open_read(path)
+    if conn is None:
+        return {}
+    out: dict[str, list] = {}
+    try:
+        for source, ts, pct in conn.execute(
+            "SELECT source, ts, cpu_pct FROM system_cpu WHERE ts >= ? ORDER BY ts",
+            (now - window_s,),
+        ):
+            out.setdefault(source, []).append([round(ts, 1), pct])
+    except sqlite3.Error:  # a database from before this table existed
+        return {}
+    finally:
+        conn.close()
+    return out
+
+
 # --- the sources ----------------------------------------------------------------------
 
 
@@ -238,17 +335,17 @@ class Source:
     timeout_s: float = 5.0
 
 
-def fetch_rows(url: str, token: str, timeout_s: float) -> list[dict]:
-    """The rows a sidecar serves from GET /samples. Raises OSError, ValueError or TypeError on any failure."""
+def fetch_samples(url: str, token: str, timeout_s: float) -> dict:
+    """What a sidecar serves from GET /samples: {"rows": [...], "system": {...}} (system is optional).
+    Raises OSError, ValueError, KeyError or TypeError on any failure."""
     request = urllib.request.Request(url.rstrip("/") + "/samples")
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=timeout_s) as response:
         body = json.loads(response.read(MAX_BODY))
-    rows = body["rows"]
-    if not isinstance(rows, list):
+    if not isinstance(body["rows"], list):
         raise TypeError("rows is not a list")
-    return rows
+    return body
 
 
 class Sampler:
@@ -268,11 +365,12 @@ class Sampler:
         self.interval_s = interval_s
         self.retention_s = retention_s
         self.status: dict[str, dict] = {}
+        self.system: dict[str, dict] = {}  # the latest whole-machine reading
 
     async def _pull(self, name: str, source: Source) -> list[dict]:
         try:
-            rows = await asyncio.to_thread(
-                fetch_rows, source.url, source.token, source.timeout_s
+            body = await asyncio.to_thread(
+                fetch_samples, source.url, source.token, source.timeout_s
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             detail = f": {exc}" if str(exc) else ""
@@ -280,11 +378,16 @@ class Sampler:
                 "ok": False,
                 "error": type(exc).__name__ + detail,
             }
+            self.system.pop(name, None)  # old totals would look live
             return []
         self.status[name] = {"ok": True, "error": ""}
+        if system := clean_system(body.get("system")):
+            self.system[name] = system
+        else:
+            self.system.pop(name, None)
         return [
             {**r, "proc": f"{name}/{r['proc']}"}
-            for r in rows
+            for r in body["rows"]
             if isinstance(r, dict) and "proc" in r
         ]
 
@@ -296,6 +399,10 @@ class Sampler:
         if rows:
             await asyncio.to_thread(
                 record, self.path, rows, None, self.retention_s
+            )
+        if self.system:
+            await asyncio.to_thread(
+                record_system, self.path, self.system, None, self.retention_s
             )
         return rows
 

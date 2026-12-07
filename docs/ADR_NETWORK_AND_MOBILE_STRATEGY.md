@@ -1,7 +1,7 @@
 # Architecture Decision Record: Network & Mobile Multi-Client Strategy
 
 * **Status:** Accepted (Phase 1 V1 Local Scope Accepted; Phase 2/3 Roadmap Defined)
-* **Date:** 2026-09-25
+* **Date:** 2026-09-25 (amended 2026-11-30: access token built for local use, how remote devices get it, QR code pairing, certificates deferred, §5.7)
 * **Deciders:** Architecture & Core Engineering Team
 * **Supersedes:** None
 * **See also:** [ADR_REMOTE_MODEL_PROCESSING.md](ADR_REMOTE_MODEL_PROCESSING.md) (running the model work on a remote worker; builds on this ADR's authenticated media endpoints)
@@ -181,6 +181,35 @@ Standard browser media tags (`<audio src="...">`) and 3D asset loaders (`GLTFLoa
 ### 6. Privacy Posture
 * Mobile companion clients run in the foreground over private mesh networks without public cloud relay servers (APNs/FCM relays are excluded from core architecture).
 
+### 7. Access Token: Local and Remote Clients (amended 2026-11-30)
+
+**Built now (loopback).** One shared token is required on every HTTP request and WebSocket connection, on loopback too (`brain/auth.py`; [SPEC_BRAIN.md](SPEC_BRAIN.md) "Connection Handshake & Security"). This goes further than §5.2, which asked for one only on a non-loopback bind. A changed token file applies without a restart, and open sockets are then closed with `4401`, as §5.2 describes (checked every 2 s rather than by `watchdog`). Not yet built from §5.3: `4401` for a missing or wrong token on connecting, which is currently refused with `1008`. Because a blank `auth_token_file` now means a default file that is created automatically, the rule in §5.2 and §6 that refuses a non-loopback bind when it is unset no longer has anything to catch; before external connections are opened it should be replaced by a refusal to bind externally without encryption (see below).
+
+**Decided:**
+
+* **Local services get the token themselves.** The overlay and the Admin app, running on the companion's machine as the same user, read the token file; the user does nothing.
+* **Every browser signs in with the token,** on that machine or remote, because a page cannot be told apart from any other program.
+* **Remote clients must be given the token by the user** once external connections are opened. Nothing hands it out over the network to a client that does not already have it.
+* **QR code setup for mobile devices.** The user can configure a phone or tablet by scanning a QR code shown by the companion, much as Wi-Fi settings are shared from one device to another, with no typing. The code carries what the device needs to connect: the companion's address and the credential. Typing the token remains possible.
+
+**Pairing (decided 2026-11-30, to be built with external connections).** The QR code does not carry the shared token. It carries a single-use pairing code with a short expiry, which the device exchanges for **its own token**. A photographed or leaked code is then useless once used or expired, and one lost phone can be removed without signing out the rest. These are the per-device bearer tokens of Phase 2; they need a list of paired devices and a way to remove one, which replaces §5.2's single secret and no-revocation rule for remote devices.
+
+**Encrypted external connections with our own certificates (wanted, deferred).** Having the daemon serve HTTPS/WSS itself needs self-signed certificates or a way to load signed ones, which is too much for now. It becomes necessary if the companion's brain is hosted where the wider internet can reach it.
+
+* **Until then,** external connections are only for a network that encrypts them itself (the Tailscale / WireGuard mesh of Phase 2, with `tailscale serve` where a browser needs HTTPS, §5.5). A pairing code or token must never cross an unencrypted network.
+* **Required before any exposure to the internet.** Nothing in the code yet refuses an unencrypted external bind.
+
+**Showing the QR code (decided 2026-11-30).**
+
+* **On demand only,** from the Admin app or from a script run on the companion's machine.
+* **A new code every 30 seconds.** While shown, the QR code is replaced with a fresh pairing code every 30 s, and the replaced code stops working.
+* **It goes away** as soon as a code has been used, or after 5 codes (2.5 minutes) without one being used. A code no longer shown no longer works, and asking again starts over.
+* Both numbers are starting values: if changing that often gets in the way of scanning, lengthen the interval and show fewer codes.
+* It is never written to a log, a file or the event stream.
+* To settle while building: whether a replaced code stays good for a few more seconds, so that one scanned just as it changes still pairs.
+
+**Proposed, to settle when external connections are built:** the `Host` check is extended to the configured external names.
+
 ---
 
 ## 6. Actionable Exit Criteria & Testing Matrix
@@ -192,11 +221,12 @@ Standard browser media tags (`<audio src="...">`) and 3D asset loaders (`GLTFLoa
   * Dual-path fields (`audio_url`, `glb_url`) exist in event schemas.
 * **Phase 2:**
   * Multi-client handshake (`client_id`, `capabilities`) routes replies exclusively to originating client.
-  * Authenticated remote desktop overlay connects across Tailscale using bearer headers.
+  * Authenticated remote desktop overlay connects across Tailscale using bearer headers, with a token the user gave it.
   * Last-writer-wins terminates stale reconnects cleanly with close code `4409`.
   * Background GC task scans `workspace_dir` every 5 minutes and cleans files $>600\,\text{s}$ old.
 * **Phase 3:**
   * Browser PWA connects over HTTPS/WSS; daemon enforces 3.0s handshake timeout (drops with `4408`).
   * Invalid token on `hello` closes socket with `4401`.
+  * A phone is set up by scanning the companion's QR code, with nothing typed.
   * Server validates HMAC-SHA256 query parameters on `/audio/` and `/assets/` and rejects expired URLs.
   * Mobile client streams microphone audio and renders 3D avatar scene in browser context.

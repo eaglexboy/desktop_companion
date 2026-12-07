@@ -55,7 +55,10 @@ def test_a_file_whose_skinned_meshes_have_no_transform_above_them_is_left_alone(
 ):
     glb = _glb(
         tmp_path / "b.glb",
-        [{"name": "Armature", "children": [1]}, {"name": "Body", "mesh": 0, "skin": 0}],
+        [
+            {"name": "Armature", "children": [1]},
+            {"name": "Body", "mesh": 0, "skin": 0},
+        ],
         [0],
     )
     before = glb.read_bytes()

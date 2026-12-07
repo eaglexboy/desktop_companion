@@ -4,12 +4,15 @@ A separate process from the brain on purpose: when the brain hangs or
 crashes, this is the thing you need to still be up. Most pages are
 read-only: `state.db` is opened read-only, units are only queried, and logs
 are only read. The writing pages are Build (docs/ADR_BUILD_YOUR_LOOK.md), Model
-settings (docs/ADR_MODEL_SETTINGS_PAGE.md) and Language settings; their routes
+settings (docs/ADR_MODEL_SETTINGS_PAGE.md) and Language settings, plus revoking
+saved skill permissions; their routes
 are the named set under `WRITE_PREFIXES`, they only ask the brain to preview,
 build or save, and the brain validates what they pass on. Nothing
 else here changes anything, and a middleware refuses any other non-GET request.
 What lives solely in the brain's memory comes from the brain's own
 GET /api/status, and a failure to reach it is shown, not hidden.
+
+Everything needs signing in once per browser with the access token (brain/auth.py).
 
 Run: python -m status_page.app   (from the repo root; see deploy/systemd/deskmate-status.service)
 """
@@ -25,7 +28,7 @@ import shutil
 import sqlite3
 import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 
 import httpx
 import uvicorn
@@ -34,12 +37,13 @@ from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     JSONResponse,
+    RedirectResponse,
     Response,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
 
-from brain import config_editor
+from brain import auth, config_editor
 from brain.appearance.models import animation_matrix
 from brain.appearance.viewer_files import (
     accessory_file,
@@ -49,6 +53,7 @@ from brain.appearance.viewer_files import (
     outfit_file,
 )
 from brain.config import Settings, _default_config_path, get_settings
+from brain.language import is_rtl
 from status_page import resources
 
 logger = logging.getLogger("deskmate.status")
@@ -142,6 +147,12 @@ WRITE_PREFIXES = (
     "/api/language/",
     "/api/config/",
     "/api/personalities",
+    "/api/skill-permissions",
+    "/api/skill-import",
+    "/api/skill-updates",
+    "/api/skill-settings",
+    "/api/agent-tasks/",
+    "/api/agent-plans/",
 )
 # A cross-origin page cannot set this header without a CORS preflight, which this app never answers.
 WRITE_HEADER = "x-deskmate-admin"
@@ -149,17 +160,23 @@ MAX_WRITE_BODY = 16_384
 MAX_VOICE_BODY = 12_000_000  # a base64 voice sample of up to 8 MB (brain/personality/profiles.py)
 MAX_IMPORT_BODY = 150_000_000  # a base64 personality file with its model files (personality/package.py)
 MAX_SETTINGS_BODY = 65_536  # a model's settings file may be this large (blender/model_config.MAX_BYTES)
+LOGIN_PATH = "/login"
+SESSION_MAX_AGE_S = 365 * 24 * 3600  # signing in is meant to happen once
+MAX_LOGIN_BODY = 1024
 _PREVIEW_ID = re.compile(r"^[0-9a-f]{32}$")
+# "<source>/<name>": nothing that could lead the relay to another of the brain's routes
+_SKILL_ID = re.compile(r"^(?!\.)[A-Za-z0-9._-]+/(?!\.)[A-Za-z0-9._-]+$")
 
 
 @app.middleware("http")
 async def _only_named_writes(request: Request, call_next):
     """Refuse any method that could change something unless the path is one of the
     writing pages' routes. A new route cannot become a write by accident."""
-    if request.method not in (
-        "GET",
-        "HEAD",
-    ) and not request.url.path.startswith(WRITE_PREFIXES):
+    if (
+        request.method not in ("GET", "HEAD")
+        and request.url.path != LOGIN_PATH  # changes nothing: it sets a cookie
+        and not request.url.path.startswith(WRITE_PREFIXES)
+    ):
         return JSONResponse({"detail": "read-only"}, status_code=405)
     return await call_next(request)
 
@@ -190,6 +207,42 @@ async def _write_guard(request: Request) -> None:
             limit = MAX_WRITE_BODY
         if int(request.headers.get("content-length") or 0) > limit:
             raise HTTPException(413, "too large")
+
+
+_tokens: auth.TokenSource | None = None
+
+
+def _token() -> str:
+    """The access token as it is now; a changed file takes effect at once."""
+    global _tokens
+    path = auth.token_path(_settings())
+    if _tokens is None:
+        _tokens = auth.TokenSource(path)
+    _tokens.path = path
+    return _tokens.current()
+
+
+def _cookie_name() -> str:
+    # Browsers share cookies between ports, so two installs must not share a name.
+    return f"deskmate_admin_{_settings().status.port}"
+
+
+# Declared before the Host check, which therefore runs first.
+@app.middleware("http")
+async def _signed_in(request: Request, call_next):
+    """Only the sign-in page and the page's own static files are open. Everything else needs
+    the cookie signing in sets, or the access token itself (for scripts)."""
+    path = request.url.path
+    if path == LOGIN_PATH or path.startswith("/static/"):
+        return await call_next(request)
+    token = _token()
+    if auth.matches(
+        request.cookies.get(_cookie_name(), ""), auth.session_value(token)
+    ) or auth.is_authorized(request.headers.get("authorization", ""), token):
+        return await call_next(request)
+    if path == "/" and request.method in ("GET", "HEAD"):
+        return RedirectResponse(LOGIN_PATH, status_code=303)
+    return JSONResponse({"detail": "sign in first"}, status_code=401)
 
 
 @app.middleware("http")
@@ -347,7 +400,10 @@ def _db_rows(settings: Settings) -> dict:
                     rows = conn.execute(
                         "SELECT id, ts, role, text, provider, escalated FROM interactions ORDER BY id DESC LIMIT 40"
                     )
-            out["interactions"] = [dict(r) for r in rows][::-1]
+            out["interactions"] = [
+                {**dict(r), "rtl": is_rtl(dict(r).get("language"))}
+                for r in rows
+            ][::-1]
             try:
                 memories = conn.execute(
                     "SELECT ts, note, pinned FROM memories ORDER BY id DESC LIMIT 12"
@@ -443,7 +499,10 @@ async def overview() -> dict:
 
         async def brain_get(path: str):
             try:
-                response = await client.get(brain_base + path)
+                # Per request: this client also probes other services, which get no token.
+                response = await client.get(
+                    brain_base + path, headers=auth.bearer_headers(_token())
+                )
                 response.raise_for_status()
                 return response.json()
             except (httpx.HTTPError, ValueError) as exc:
@@ -480,7 +539,21 @@ async def overview() -> dict:
             or {"ok": None, "error": "not polled yet"}
             for name in settings.status.resources.sources
         },
+        "resource_system": await _resource_system(settings),
         "log_sources": list(_log_sources(settings)),
+    }
+
+
+async def _resource_system(settings: Settings) -> dict:
+    """Per source that reports them: the machine's latest totals and its recent CPU use."""
+    if _sampler is None:
+        return {}
+    recent = await asyncio.to_thread(
+        resources.recent_cpu, resources.db_path(settings.workspace_dir)
+    )
+    return {
+        name: {**system, "recent": recent.get(name, [])}
+        for name, system in _sampler.system.items()
     }
 
 
@@ -520,6 +593,8 @@ async def stream_logs(source: str, request: Request):
     if shutil.which(argv[0]) is None:
         raise HTTPException(500, f"{argv[0]} not available")
 
+    token = _token()  # the stream ends if this stops being the token
+
     async def events():
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -528,18 +603,23 @@ async def stream_logs(source: str, request: Request):
         )
         assert proc.stdout is not None
         try:
-            while True:
+            written = time.monotonic()
+            while _token() == token:
                 try:
                     raw = await asyncio.wait_for(
-                        _unless_stopping(proc.stdout.readline()), 15.0
+                        _unless_stopping(proc.stdout.readline()),
+                        auth.RECHECK_S,
                     )
                 except TimeoutError:
-                    yield b": keepalive\n\n"
+                    if time.monotonic() - written >= 15.0:
+                        written = time.monotonic()
+                        yield b": keepalive\n\n"
                     if await request.is_disconnected():
                         break
                     continue
                 if not raw:  # the log ended, or the app is stopping
                     break
+                written = time.monotonic()
                 yield _sse(raw.decode(errors="replace").rstrip("\n"))
         finally:
             if proc.returncode is None:
@@ -563,7 +643,8 @@ async def proxy_events(request: Request, since: int = 0):
     the browser's EventSource retries."""
     settings = _settings()
     url = f"http://{settings.server.host}:{settings.server.port}/api/events"
-    headers = {}
+    token = _token()
+    headers = auth.bearer_headers(token)
     if last := request.headers.get("last-event-id"):
         headers["Last-Event-ID"] = last
 
@@ -577,13 +658,15 @@ async def proxy_events(request: Request, since: int = 0):
                     "GET", url, params={"since": since}, headers=headers
                 ) as upstream,
             ):
+                upstream.raise_for_status()
                 chunks = upstream.aiter_raw().__aiter__()
                 while True:
                     try:
                         chunk = await _unless_stopping(chunks.__anext__())
                     except StopAsyncIteration:
                         break
-                    if chunk is None:  # the app is stopping
+                    # None: the app is stopping. The brain ends its end on a new token too.
+                    if chunk is None or _token() != token:
                         break
                     yield chunk
         except httpx.HTTPError:
@@ -736,7 +819,10 @@ async def _brain(
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             return await client.request(
-                method, _brain_base(_settings()) + path, json=body
+                method,
+                _brain_base(_settings()) + path,
+                json=body,
+                headers=auth.bearer_headers(_token()),
             )
     except httpx.HTTPError as exc:
         raise HTTPException(
@@ -898,6 +984,197 @@ async def build_apply(request: Request) -> JSONResponse:
     return _relay(
         await _brain("POST", "/appearance/generate", await _json_body(request))
     )
+
+
+# --- saved skill permissions: seen and taken back here, never given -------------------------------
+
+
+@app.get("/api/skill-permissions")
+async def skill_permissions() -> JSONResponse:
+    return _relay(await _brain("GET", "/api/skills/permissions"))
+
+
+@app.delete("/api/skill-permissions", dependencies=[Depends(_write_guard)])
+async def skill_permissions_forget_all() -> JSONResponse:
+    return _relay(await _brain("DELETE", "/api/skills/permissions"))
+
+
+@app.delete(
+    "/api/skill-permissions/{skill_id:path}",
+    dependencies=[Depends(_write_guard)],
+)
+async def skill_permissions_forget(
+    skill_id: str, tool: str | None = None, target: str | None = None
+) -> JSONResponse:
+    # "*": the programs allowed for any skill
+    if skill_id != "*" and not _SKILL_ID.match(skill_id):
+        raise HTTPException(404, "no such skill")
+    query = urlencode(
+        {k: v for k, v in (("tool", tool), ("target", target)) if v is not None}
+    )
+    path = f"/api/skills/{skill_id}/permissions"
+    return _relay(await _brain("DELETE", f"{path}?{query}" if query else path))
+
+
+# --- importing skills from a git address: look first, then install the ones chosen ---------------------
+
+SKILL_IMPORT_TIMEOUT_S = (
+    240.0  # a clone may take 3 minutes (the brain gives up at 180 s)
+)
+_IMPORT_ID = re.compile(r"^[a-z0-9_]{6,16}$")
+
+
+@app.post("/api/skill-import/preview", dependencies=[Depends(_write_guard)])
+async def skill_import_preview(request: Request) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "POST",
+            "/api/skills/import/preview",
+            await _json_body(request),
+            timeout=SKILL_IMPORT_TIMEOUT_S,
+        )
+    )
+
+
+@app.post("/api/skill-import/install", dependencies=[Depends(_write_guard)])
+async def skill_import_install(request: Request) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "POST",
+            "/api/skills/import",
+            await _json_body(request),
+            timeout=SKILL_IMPORT_TIMEOUT_S,
+        )
+    )
+
+
+@app.post("/api/skill-updates/check", dependencies=[Depends(_write_guard)])
+async def skill_updates_check() -> JSONResponse:
+    return _relay(
+        await _brain(
+            "POST",
+            "/api/skills/updates/check",
+            {},
+            timeout=SKILL_IMPORT_TIMEOUT_S,
+        )
+    )
+
+
+@app.post("/api/skill-updates/preview", dependencies=[Depends(_write_guard)])
+async def skill_updates_preview(request: Request) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "POST",
+            "/api/skills/updates/preview",
+            await _json_body(request),
+            timeout=SKILL_IMPORT_TIMEOUT_S,
+        )
+    )
+
+
+@app.get("/api/skill-settings")
+async def skill_settings(skill: str) -> JSONResponse:
+    if not 0 < len(skill) <= 200:
+        raise HTTPException(400, "no such skill")
+    return _relay(
+        await _brain(
+            "GET", f"/api/skills/settings?{urlencode({'skill': skill})}"
+        )
+    )
+
+
+@app.post("/api/skill-settings", dependencies=[Depends(_write_guard)])
+async def skill_setting(request: Request) -> JSONResponse:
+    return _relay(
+        await _brain("POST", "/api/skills/settings", await _json_body(request))
+    )
+
+
+@app.get("/api/skill-hub/search")
+async def skill_hub_search(
+    q: str = "", cursor: str = "", safe: bool = True
+) -> JSONResponse:
+    if len(q) > 200 or len(cursor) > 2000:
+        raise HTTPException(400, "too long")
+    query = urlencode(
+        {"hub": "clawhub", "q": q, "cursor": cursor, "safe": str(safe).lower()}
+    )
+    return _relay(
+        await _brain("GET", f"/api/skills/hub/search?{query}", timeout=60.0)
+    )
+
+
+@app.get("/api/skill-import/{preview_id}/detail")
+async def skill_import_detail(preview_id: str, skill: str) -> JSONResponse:
+    if not _IMPORT_ID.match(preview_id):
+        raise HTTPException(404, "no such list")
+    if not 0 < len(skill) <= 300:
+        raise HTTPException(400, "no such skill")
+    return _relay(
+        await _brain(
+            "GET",
+            f"/api/skills/import/{preview_id}/detail?{urlencode({'skill': skill})}",
+        )
+    )
+
+
+@app.delete(
+    "/api/skill-import/{preview_id}", dependencies=[Depends(_write_guard)]
+)
+async def skill_import_discard(preview_id: str) -> JSONResponse:
+    if not _IMPORT_ID.match(preview_id):
+        raise HTTPException(404, "no such list")
+    return _relay(await _brain("DELETE", f"/api/skills/import/{preview_id}"))
+
+
+# --- agent tasks: seen here, and stopped; never started from this page -----------------------------
+
+_TASK_ID = re.compile(r"^task_[0-9a-f]{8}$")
+
+
+@app.get("/api/agent-tasks")
+async def agent_tasks() -> JSONResponse:
+    return _relay(await _brain("GET", "/api/tasks"))
+
+
+@app.get("/api/agent-tasks/{task_id}")
+async def agent_task(task_id: str) -> JSONResponse:
+    if not _TASK_ID.match(task_id):
+        raise HTTPException(404, "no such task")
+    return _relay(await _brain("GET", f"/api/tasks/{task_id}"))
+
+
+@app.post(
+    "/api/agent-tasks/{task_id}/cancel", dependencies=[Depends(_write_guard)]
+)
+async def agent_task_cancel(task_id: str) -> JSONResponse:
+    if not _TASK_ID.match(task_id):
+        raise HTTPException(404, "no such task")
+    return _relay(await _brain("POST", f"/api/tasks/{task_id}/cancel"))
+
+
+_PLAN_ID = re.compile(r"^plan_[0-9a-f]{8}$")
+
+
+@app.get("/api/agent-plans")
+async def agent_plans() -> JSONResponse:
+    return _relay(await _brain("GET", "/api/plans"))
+
+
+@app.get("/api/agent-plans/{plan_id}")
+async def agent_plan(plan_id: str) -> JSONResponse:
+    if not _PLAN_ID.match(plan_id):
+        raise HTTPException(404, "no such plan")
+    return _relay(await _brain("GET", f"/api/plans/{plan_id}"))
+
+
+@app.post(
+    "/api/agent-plans/{plan_id}/cancel", dependencies=[Depends(_write_guard)]
+)
+async def agent_plan_cancel(plan_id: str) -> JSONResponse:
+    if not _PLAN_ID.match(plan_id):
+        raise HTTPException(404, "no such plan")
+    return _relay(await _brain("POST", f"/api/plans/{plan_id}/cancel"))
 
 
 # --- settings (brain/config_editor.py): the graphical alternative to editing config.toml -----------
@@ -1376,6 +1653,47 @@ class _RevalidatingStaticFiles(StaticFiles):
         response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "no-cache"
         return response
+
+
+def _login_page(error: str = "", status_code: int = 200) -> HTMLResponse:
+    page = (STATIC_DIR / "login.html").read_text()
+    if error:
+        page = page.replace("<!-- error -->", f'<p role="alert">{error}</p>')
+    return HTMLResponse(page, status_code=status_code, headers=NO_CACHE)
+
+
+@app.get(LOGIN_PATH, response_class=HTMLResponse)
+async def login_form() -> HTMLResponse:
+    return _login_page()
+
+
+@app.post(LOGIN_PATH)
+async def login(request: Request) -> Response:
+    """Swaps the access token, typed once, for a long-lived cookie."""
+    if (
+        request.headers.get("origin", "")
+        != f"http://{request.headers.get('host', '')}"
+    ):
+        raise HTTPException(403, "bad origin")
+    if (
+        not 0
+        < int(request.headers.get("content-length") or 0)
+        <= MAX_LOGIN_BODY
+    ):
+        raise HTTPException(413, "bad size")
+    form = parse_qs((await request.body()).decode(errors="replace"))
+    token = _token()
+    if not auth.matches(form.get("token", [""])[0].strip(), token):
+        return _login_page("That is not the access token.", 401)
+    response = RedirectResponse("/", status_code=303)
+    response.set_cookie(
+        _cookie_name(),
+        auth.session_value(token),
+        max_age=SESSION_MAX_AGE_S,
+        httponly=True,
+        samesite="strict",
+    )
+    return response
 
 
 @app.get("/", response_class=HTMLResponse)

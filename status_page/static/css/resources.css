@@ -109,6 +109,175 @@ svg.chart line.restart {
   background: var(--line);
 }
 
+/* A machine's totals, above its process tiles. */
+.sys-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+  margin-bottom: 0.625rem;
+}
+/* two columns, then CPU on the left of a Memory card that spans both rows */
+@media (min-width: 52rem) {
+  .sys-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 80rem) {
+  .sys-grid {
+    grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) minmax(
+        0,
+        2fr
+      );
+  }
+  .sys-card.sys-recent {
+    grid-column: span 2;
+  }
+  .sys-card.sys-mem {
+    grid-column: 4;
+    grid-row: 1 / span 2;
+  }
+}
+.sys-card {
+  background: var(--code);
+  border: 0.0625rem solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.sys-card h4 {
+  margin: 0;
+  font-size: 0.8125rem;
+}
+.sys-card .center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+  text-align: center;
+}
+.sys-card svg {
+  display: block;
+}
+.sys-card svg.donut {
+  width: 8rem;
+  height: 8rem;
+  flex: none;
+}
+.sys-card svg.donut circle {
+  fill: none;
+  stroke-width: 12;
+}
+.sys-card svg.donut text {
+  fill: var(--ink);
+  text-anchor: middle;
+}
+.sys-card svg.donut text.value {
+  font-size: 1.375rem;
+  font-weight: 600;
+}
+.sys-card svg.donut text.label {
+  fill: var(--muted);
+  font-size: 0.625rem;
+}
+/* columns: one per core, on a fixed 0-100 scale */
+.cols {
+  display: grid;
+  grid-template-columns: 2rem 1fr;
+  gap: 0.375rem;
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+.cols .scale {
+  height: 6rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  line-height: 0.6875rem;
+}
+.cols .plot {
+  height: 6rem;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.125rem;
+  border-bottom: 0.0625rem solid var(--line);
+  background:
+    linear-gradient(var(--line), var(--line)) 0 0 / 100% 0.0625rem no-repeat,
+    linear-gradient(var(--line), var(--line)) 0 50% / 100% 0.0625rem no-repeat;
+}
+.cols .col {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.cols .col i {
+  width: 100%;
+  max-width: 1rem;
+  min-height: 0.0625rem;
+  border-radius: 0.25rem 0.25rem 0 0;
+  background: var(--s1);
+}
+.cols.temp .col i {
+  background: var(--s2);
+}
+.cols .names {
+  grid-column: 2;
+  display: flex;
+  gap: 0.125rem;
+}
+.cols .names span {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+.sys-recent svg {
+  width: 100%;
+  height: 6rem;
+}
+.sys-recent line {
+  stroke: var(--line);
+  vector-effect: non-scaling-stroke;
+}
+.sys-recent polyline {
+  fill: none;
+  stroke: var(--s1);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.sys-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-left: 2.375rem;
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+.sys-mem .total > b {
+  display: block;
+  font-size: 1.75rem;
+  line-height: 1.1;
+}
+.sys-mem ul {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  text-align: left;
+  font-size: 0.75rem;
+}
+.sys-mem li {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
 /* The charts sit straight in the tab's grid, one panel each. */
 #rsCharts {
   display: contents;

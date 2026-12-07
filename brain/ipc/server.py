@@ -22,6 +22,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Literal
 
 from fastapi import WebSocket
@@ -30,6 +31,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from brain.appearance.manifest import AssetManifest, AssetVersionEntry
 from brain.config import Settings
+from brain.messages import interface_language, templates
 from brain.voice.stt import StreamingSTT
 
 logger = logging.getLogger("deskmate.ipc")
@@ -39,6 +41,9 @@ _HELLO_TIMEOUT_S = 10.0
 _CLOSE_GOING_AWAY = 1001
 _CLOSE_POLICY_VIOLATION = 1008
 _CLOSE_CLIENT_ID_REPLACED = 4409
+CLOSE_UNAUTHORIZED = (
+    4401  # the access token this socket was opened with changed
+)
 
 
 class _Strict(BaseModel):
@@ -97,16 +102,23 @@ class InteractionStatePayload(_Strict):
     client_id: str
 
 
-# Reserved for a future agent/skill orchestration feature: parsed as a
-# recognized event (the outer Envelope still validates), but the payload
-# shape is never checked and never dispatched anywhere -- a `None` registry
-# entry below means exactly that.
-_RESERVED_NOOP_TYPES = ("agent_permission_response",)
+class TaskCancelPayload(_Strict):
+    """The user asked, on the overlay, for the running task(s) to stop."""
+
+    client_id: str
+
+
+class PermissionResponsePayload(_Strict):
+    """The user's click on a permission question (brain/skills/approval.py)."""
+
+    request_id: str
+    decision: Literal["allow_once", "always_allow", "deny"]
+
 
 # Client -> daemon payload models, keyed by Envelope.type. "hello" is
 # handled separately (it's only valid before the handshake completes, not
 # during normal operation), so it's deliberately not in this registry.
-_CLIENT_EVENT_MODELS: dict[str, type[_Strict] | None] = {
+_CLIENT_EVENT_MODELS: dict[str, type[_Strict]] = {
     "user_text_input": UserTextInputPayload,
     "audio_stream_start": AudioStreamStartPayload,
     "audio_stream_chunk": AudioStreamChunkPayload,
@@ -114,7 +126,8 @@ _CLIENT_EVENT_MODELS: dict[str, type[_Strict] | None] = {
     "asset_swap_result": AssetSwapResultPayload,
     "speech_finished": SpeechFinishedPayload,
     "interaction_state": InteractionStatePayload,
-    **dict.fromkeys(_RESERVED_NOOP_TYPES),
+    "agent_permission_response": PermissionResponsePayload,
+    "task_cancel": TaskCancelPayload,
 }
 
 # Full AssetVersionEntry field set actually sent over the wire -- `seed`,
@@ -181,6 +194,8 @@ def welcome_config_subset(settings: Settings) -> dict[str, Any]:
         },
         "shortcuts": settings.shortcuts.model_dump(),
         "voice": {"volume": settings.voice.tts.volume},
+        # the overlay's own text, already in the language of the screen
+        "ui": templates(interface_language(), "overlay."),
     }
 
 
@@ -194,6 +209,7 @@ class _ConnectionState:
     client_type: str
     capabilities: list[str]
     active_stream_id: str | None = field(default=None)
+    last_turn: asyncio.Task[None] | None = field(default=None)
 
 
 class HandshakeError(ValueError):
@@ -214,6 +230,12 @@ OnSpeechFinished = Callable[
 OnClientConnected = Callable[
     [str], Awaitable[None]
 ]  # (client_id) -- after welcome is sent
+OnPermissionResponse = Callable[
+    [str, str], Awaitable[None]
+]  # (request_id, decision)
+# Whether text typed on the overlay was an answer to an open question, and so is
+# not conversation.
+OnTypedAnswer = Callable[[str], Awaitable[bool]]
 
 
 async def _noop_user_text(_client_id: str, _text: str) -> None:
@@ -238,6 +260,18 @@ async def _noop_client_connected(_client_id: str) -> None:
     return None
 
 
+async def _noop_task_cancel() -> None:
+    return None
+
+
+async def _noop_permission_response(_request_id: str, _decision: str) -> None:
+    return None
+
+
+async def _noop_typed_answer(_text: str) -> bool:
+    return False
+
+
 class OverlayHub:
     """Owns every live `/ws/overlay` connection. `get_manifest`/`streaming_stt`
     and the four `on_*` callbacks are all injected so this is fully testable
@@ -256,6 +290,9 @@ class OverlayHub:
         on_asset_swap_result: OnAssetSwapResult = _noop_asset_swap_result,
         on_speech_finished: OnSpeechFinished = _noop_speech_finished,
         on_client_connected: OnClientConnected = _noop_client_connected,
+        on_permission_response: OnPermissionResponse = _noop_permission_response,
+        on_typed_answer: OnTypedAnswer = _noop_typed_answer,
+        on_task_cancel: Callable[[], Awaitable[None]] = _noop_task_cancel,
     ) -> None:
         self._settings = settings
         self._get_manifest = get_manifest
@@ -266,6 +303,11 @@ class OverlayHub:
         self._on_asset_swap_result = on_asset_swap_result
         self._on_speech_finished = on_speech_finished
         self._on_client_connected = on_client_connected
+        self._on_permission_response = on_permission_response
+        self._on_typed_answer = on_typed_answer
+        self._on_task_cancel = on_task_cancel
+        # Chat turns run beside the receive loop, one at a time per connection
+        self._turns: set[asyncio.Task[None]] = set()
         self._connections: dict[str, _ConnectionState] = {}
 
     @property
@@ -455,13 +497,6 @@ class OverlayHub:
     async def _dispatch(
         self, state: _ConnectionState, envelope: Envelope
     ) -> None:
-        if envelope.type in _RESERVED_NOOP_TYPES:
-            logger.debug(
-                "ignoring reserved event %r from client %r",
-                envelope.type,
-                state.client_id,
-            )
-            return
         model = _CLIENT_EVENT_MODELS.get(envelope.type)
         if model is None:
             logger.warning(
@@ -473,7 +508,16 @@ class OverlayHub:
 
         payload = model.model_validate(envelope.payload)
         if isinstance(payload, UserTextInputPayload):
-            await self._on_user_text_input(state.client_id, payload.text)
+            if state.client_type == "overlay" and await self._on_typed_answer(
+                payload.text
+            ):
+                return
+            self._queue_turn(
+                state,
+                partial(
+                    self._on_user_text_input, state.client_id, payload.text
+                ),
+            )
         elif isinstance(payload, InteractionStatePayload):
             await self._on_interaction_state(state.client_id, payload.state)
         elif isinstance(payload, AssetSwapResultPayload):
@@ -493,15 +537,60 @@ class OverlayHub:
         elif isinstance(payload, AudioStreamChunkPayload):
             pass  # the JSON header is purely sequencing metadata; the real bytes arrive as the next binary frame
         elif isinstance(payload, AudioStreamEndPayload):
-            await self._finalize_audio_stream(state, payload.stream_id)
+            if state.active_stream_id == payload.stream_id:
+                state.active_stream_id = None
+            self._queue_turn(
+                state,
+                partial(self._finalize_audio_stream, state, payload.stream_id),
+            )
+        elif isinstance(payload, PermissionResponsePayload):
+            if state.client_type != "overlay":
+                logger.warning(
+                    "client %r is not an overlay: its answer is ignored",
+                    state.client_id,
+                )
+                return
+            await self._on_permission_response(
+                payload.request_id, payload.decision
+            )
+        elif isinstance(payload, TaskCancelPayload):
+            if state.client_type != "overlay":
+                logger.warning(
+                    "client %r is not an overlay: its stop is ignored",
+                    state.client_id,
+                )
+                return
+            await self._on_task_cancel()
+
+    def _queue_turn(
+        self,
+        state: _ConnectionState,
+        turn: Callable[[], Awaitable[None]],
+    ) -> None:
+        """Runs a chat turn after this connection's earlier ones, without making
+        the receive loop wait: an answer to a permission question must get
+        through while a turn is in progress."""
+        before = state.last_turn
+
+        async def run() -> None:
+            if before is not None:
+                await asyncio.wait([before])
+            try:
+                await turn()
+            except Exception:
+                logger.exception(
+                    "error in a chat turn from client %r", state.client_id
+                )
+
+        state.last_turn = task = asyncio.create_task(run())
+        self._turns.add(task)
+        task.add_done_callback(self._turns.discard)
 
     async def _finalize_audio_stream(
         self, state: _ConnectionState, stream_id: str
     ) -> None:
         if self._streaming_stt is None:
             return
-        if state.active_stream_id == stream_id:
-            state.active_stream_id = None
         try:
             _backend_name, heard = await self._streaming_stt.end_stream(
                 stream_id, language=self._get_stt_language()
@@ -527,20 +616,46 @@ class OverlayHub:
         current `welcome.config` and not the one from daemon startup."""
         self._settings = settings
 
-    async def close_all(self) -> None:
-        """Closes every connection, "going away", when the daemon is stopping: the server waits
-        for its connections to close before it stops, and an overlay never closes its own.
+    async def close_all(self, code: int = _CLOSE_GOING_AWAY) -> None:
+        """Closes every connection: "going away" when the daemon is stopping (the server waits
+        for its connections to close before it stops, and an overlay never closes its own).
         """
         for client_id, state in list(self._connections.items()):
-            await _safe_close(state.websocket, _CLOSE_GOING_AWAY)
+            await _safe_close(state.websocket, code)
             self._connections.pop(client_id, None)
+        if code == _CLOSE_GOING_AWAY:  # stopping: turns in progress end too
+            for turn in list(self._turns):
+                turn.cancel()
+            await asyncio.gather(*self._turns, return_exceptions=True)
 
-    async def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
+    async def send_to_overlays(
+        self, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        """For what only the user's own client should see and answer."""
+        await self.broadcast(event_type, payload, client_type="overlay")
+
+    async def send_to(
+        self, client_id: str, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        state = self._connections.get(client_id)
+        if state is not None and state.client_type == "overlay":
+            await state.websocket.send_json(_envelope(event_type, payload))
+
+    async def broadcast(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        client_type: str | None = None,
+    ) -> None:
         """Pushed from elsewhere in the daemon (chat replies, appearance
         reveals, mood updates, ...)."""
         envelope = _envelope(event_type, payload)
         dead_client_ids = []
-        for client_id, state in self._connections.items():
+        # a copy: connections come and go while we send
+        for client_id, state in list(self._connections.items()):
+            if client_type is not None and state.client_type != client_type:
+                continue
             try:
                 await state.websocket.send_json(envelope)
             except (

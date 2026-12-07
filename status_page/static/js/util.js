@@ -49,6 +49,7 @@ export const store = (key, value) => {
 // Fetch JSON from this service; throws on a non-2xx so callers can show "unreachable".
 export async function getJSON(url) {
   const r = await fetch(url, { cache: "no-store" });
+  if (r.status === 401) location.assign("/login");
   if (!r.ok) throw new Error("HTTP " + r.status);
   return r.json();
 }

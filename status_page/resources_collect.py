@@ -1,4 +1,4 @@
-"""Reading the resource use of this machine's processes: what the resource sidecar does.
+"""Reading the resource use of this machine and its processes: what the resource sidecar does.
 
 A sidecar (resources_agent.py) follows the processes its own config names and serves what this module
 reads. Which processes, and how to find each, is configuration (`Target`); how to read them is a backend:
@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import platform
 import re
 import shutil
 import time
@@ -498,6 +499,170 @@ async def read_gpu(provider: str, container: str = "") -> Gpu:
     return Gpu({}, None, {})
 
 
+# --- the whole machine ----------------------------------------------------------------
+
+# hwmon drivers that report CPU temperatures, and psutil's names for the same
+CPU_SENSORS = ("coretemp", "k10temp", "zenpower", "cpu_thermal")
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text()
+    except OSError:
+        return ""
+
+
+def parse_cpu_times(text: str) -> list[tuple[float, float]]:
+    """(busy, total) ticks from /proc/stat: the whole machine first, then each logical CPU."""
+    out = []
+    for line in text.splitlines():
+        if not line.startswith("cpu"):
+            continue
+        # user nice system idle iowait irq softirq steal; guest time is already inside user
+        ticks = [float(v) for v in line.split()[1:9]]
+        total = sum(ticks)
+        out.append((total - sum(ticks[3:5]), total))
+    return out
+
+
+def busy_percent(
+    before: list[tuple[float, float]], now: list[tuple[float, float]]
+) -> list[float]:
+    """Percent busy between two readings, or [] if they cannot be compared (first reading, CPU count changed)."""
+    if not before or len(before) != len(now):
+        return []
+    return [
+        (
+            round(max(0.0, min(100.0, 100 * (b - a) / (t - s))), 1)
+            if t > s
+            else 0.0
+        )
+        for (a, s), (b, t) in zip(before, now, strict=True)
+    ]
+
+
+def parse_meminfo(text: str, zfs_arc_bytes: float = 0.0) -> dict:
+    """Memory in MB, split into parts that add up to the total: used, file cache, ZFS cache and free."""
+    total = _kb(text, "MemTotal")
+    free = _kb(text, "MemFree")
+    if total is None or free is None:
+        return {}
+    cache = sum(
+        _kb(text, k) or 0.0 for k in ("Buffers", "Cached", "SReclaimable")
+    )
+    cache = max(
+        0.0, cache - (_kb(text, "Shmem") or 0.0)
+    )  # shared memory is not droppable
+    zfs = round(zfs_arc_bytes / MEGABYTE, 1)
+    out = {
+        "mem_total_mb": total,
+        "mem_used_mb": round(max(0.0, total - free - cache - zfs), 1),
+        "mem_cache_mb": round(cache, 1),
+        "mem_free_mb": free,
+    }
+    if zfs:
+        out["mem_zfs_mb"] = zfs
+    return out
+
+
+def read_temps(hwmon_root: Path = Path("/sys/class/hwmon")) -> list[dict]:
+    """CPU temperatures as the driver labels them: per core on Intel, per die on AMD."""
+    out: list[dict] = []
+    for chip in sorted(hwmon_root.glob("hwmon*")):
+        if _read_text(chip / "name").strip() not in CPU_SENSORS:
+            continue
+        found = []
+        for sensor in chip.glob("temp*_input"):
+            number = int(re.sub(r"\D", "", sensor.name.split("_")[0]) or 0)
+            label = _read_text(sensor.with_name(f"temp{number}_label")).strip()
+            value = _number(_read_text(sensor))
+            if value is not None:
+                found.append(
+                    (number, label or f"sensor {number}", value / 1000)
+                )
+        cores = [f for f in found if f[1].startswith("Core ")]
+        out += [
+            {"label": label, "c": round(c, 1)}
+            for _, label, c in sorted(cores or found)
+        ]
+    return out
+
+
+class LinuxSystem:
+    """The machine's totals from /proc and /sys. CPU percentages are since the previous reading."""
+
+    def __init__(
+        self,
+        proc_root: Path = Path("/proc"),
+        hwmon_root: Path = Path("/sys/class/hwmon"),
+    ) -> None:
+        self.proc_root = proc_root
+        self.hwmon_root = hwmon_root
+        self._times: list[tuple[float, float]] = []
+
+    def read(self) -> dict:
+        times = parse_cpu_times(_read_text(self.proc_root / "stat"))
+        percent = busy_percent(self._times, times)
+        self._times = times
+        info = _read_text(self.proc_root / "cpuinfo")
+        model = re.search(r"^model name\s*:\s*(.+)$", info, re.MULTILINE)
+        arc = re.search(
+            r"^size\s+\d+\s+(\d+)",
+            _read_text(self.proc_root / "spl/kstat/zfs/arcstats"),
+            re.MULTILINE,
+        )
+        return {
+            "cpu_model": model.group(1).strip() if model else None,
+            "cpu_count": max(0, len(times) - 1) or None,
+            "cpu_pct": percent[0] if percent else None,
+            "core_pct": percent[1:],
+            "temps": read_temps(self.hwmon_root),
+            **parse_meminfo(
+                _read_text(self.proc_root / "meminfo"),
+                float(arc.group(1)) if arc else 0.0,
+            ),
+        }
+
+
+class PsutilSystem:
+    """The same through psutil. What an OS does not report (temperatures on Windows and macOS) is left out."""
+
+    def __init__(self, psutil) -> None:
+        self.psutil = psutil
+        self._primed = False
+
+    def read(self) -> dict:
+        ps = self.psutil
+        cores = ps.cpu_percent(
+            interval=None, percpu=True
+        )  # since the previous call
+        if not self._primed:
+            cores, self._primed = [], True
+        memory = ps.virtual_memory()
+        mb = MEGABYTE
+        free = getattr(memory, "free", memory.available)
+        cache = max(0, memory.available - free)
+        temps: list[dict] = []
+        sensors = getattr(ps, "sensors_temperatures", None)
+        for chip, readings in (sensors() if sensors else {}).items():
+            if chip in CPU_SENSORS:
+                temps += [
+                    {"label": r.label or chip, "c": round(r.current, 1)}
+                    for r in readings
+                ]
+        return {
+            "cpu_model": platform.processor() or None,
+            "cpu_count": ps.cpu_count(),
+            "cpu_pct": round(sum(cores) / len(cores), 1) if cores else None,
+            "core_pct": cores,
+            "temps": temps,
+            "mem_total_mb": round(memory.total / mb, 1),
+            "mem_used_mb": round((memory.total - free - cache) / mb, 1),
+            "mem_cache_mb": round(cache / mb, 1),
+            "mem_free_mb": round(free / mb, 1),
+        }
+
+
 # --- collecting -----------------------------------------------------------------------
 
 
@@ -515,9 +680,18 @@ class Collector:
         self.gpu = gpu
         self.gpu_container = gpu_container
         self.backend: Backend = make_backend(backend)
+        self._system: LinuxSystem | PsutilSystem = (
+            PsutilSystem(self.backend.psutil)
+            if isinstance(self.backend, PsutilBackend)
+            else LinuxSystem()
+        )
         self._cpu: dict[str, tuple[int, float, float]] = (
             {}
         )  # name -> (pid, cpu seconds, when)
+
+    async def system(self) -> dict:
+        """The whole machine: CPU (overall and per logical CPU), temperatures and memory."""
+        return await asyncio.to_thread(self._system.read)
 
     async def collect(self) -> list[dict]:
         gpu = await read_gpu(self.gpu, self.gpu_container)

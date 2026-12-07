@@ -1,15 +1,32 @@
 #include "ipc_client.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QNetworkRequest>
+#include <QStandardPaths>
 #include <QUrl>
 
-namespace {
-constexpr int kReconnectIntervalMs = 2000;
-constexpr int kProtocolVersion = 1; // must match the brain daemon's protocol version
+namespace
+{
+    constexpr int kReconnectIntervalMs = 2000;
+    constexpr int kProtocolVersion = 1; // must match the brain daemon's protocol version
+
+    // The brain wants this on the connection. Same file and override as brain/auth.py; read on
+    // every attempt, so a token made after the overlay started is picked up.
+    QByteArray accessToken()
+    {
+        QString path = qEnvironmentVariable("DESKMATE_AUTH_TOKEN_FILE");
+        if (path.isEmpty())
+            path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/deskmate/auth_token");
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return {};
+        return file.readAll().trimmed();
+    }
 }
 
 IpcClient::IpcClient(QObject *parent) : QObject(parent)
@@ -17,9 +34,10 @@ IpcClient::IpcClient(QObject *parent) : QObject(parent)
     connect(&m_socket, &QWebSocket::connected, this, &IpcClient::onConnected);
     connect(&m_socket, &QWebSocket::disconnected, this, &IpcClient::onDisconnected);
     connect(&m_socket, &QWebSocket::textMessageReceived, this, &IpcClient::onTextMessageReceived);
-    connect(&m_socket, &QWebSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
-        // swallow -- onDisconnected fires next and schedules a retry
-    });
+    connect(&m_socket, &QWebSocket::errorOccurred, this, [this](QAbstractSocket::SocketError)
+            {
+                // swallow -- onDisconnected fires next and schedules a retry
+            });
 
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &IpcClient::tryReconnect);
@@ -40,7 +58,11 @@ void IpcClient::tryReconnect()
     url.setHost(m_host);
     url.setPort(m_port);
     url.setPath(QStringLiteral("/ws/overlay"));
-    m_socket.open(url);
+    QNetworkRequest request(url);
+    const QByteArray token = accessToken();
+    if (!token.isEmpty())
+        request.setRawHeader("Authorization", "Bearer " + token);
+    m_socket.open(request);
 }
 
 void IpcClient::onConnected()
@@ -97,34 +119,69 @@ void IpcClient::handleEnvelope(const QString &type, const QVariantMap &payload)
     // Anything this client doesn't recognize is ignored rather than
     // treated as an error -- the protocol is meant to grow (reserved
     // future events) without breaking older clients.
-    if (type == QStringLiteral("welcome")) {
+    if (type == QStringLiteral("welcome"))
+    {
         emit welcomeReceived(
             payload.value(QStringLiteral("manifest")).toMap(),
             payload.value(QStringLiteral("config")).toMap(),
             payload.value(QStringLiteral("asset_dir")).toString());
-    } else if (type == QStringLiteral("chat_response")) {
+    }
+    else if (type == QStringLiteral("chat_response"))
+    {
         emit chatResponseReceived(payload);
-    } else if (type == QStringLiteral("set_position")) {
+    }
+    else if (type == QStringLiteral("set_position"))
+    {
         emit positionChanged(
             payload.value(QStringLiteral("x")).toInt(),
             payload.value(QStringLiteral("y")).toInt(),
             payload.value(QStringLiteral("screen_name")).toString(),
             payload.value(QStringLiteral("duration_ms")).toInt(),
             payload.value(QStringLiteral("hidden")).toBool());
-    } else if (type == QStringLiteral("speech")) {
+    }
+    else if (type == QStringLiteral("speech"))
+    {
         emit speechReceived(payload);
-    } else if (type == QStringLiteral("hot_reload_asset")) {
+    }
+    else if (type == QStringLiteral("hot_reload_asset"))
+    {
         emit hotReloadAsset(payload.value(QStringLiteral("manifest")).toMap(), payload.value(QStringLiteral("glb_url")).toString());
-    } else if (type == QStringLiteral("status_update")) {
+    }
+    else if (type == QStringLiteral("status_update"))
+    {
         emit statusUpdateReceived(payload);
-    } else if (type == QStringLiteral("appearance_progress")) {
+    }
+    else if (type == QStringLiteral("appearance_progress"))
+    {
         emit appearanceProgressReceived(payload);
-    } else if (type == QStringLiteral("mood_update")) {
+    }
+    else if (type == QStringLiteral("mood_update"))
+    {
         emit moodUpdateReceived(payload);
-    } else if (type == QStringLiteral("play_gesture")) {
+    }
+    else if (type == QStringLiteral("play_gesture"))
+    {
         emit gestureReceived(payload);
-    } else if (type == QStringLiteral("config_update")) {
+    }
+    else if (type == QStringLiteral("config_update"))
+    {
         emit configUpdateReceived(payload);
+    }
+    else if (type == QStringLiteral("agent_permission_request"))
+    {
+        emit permissionRequested(payload);
+    }
+    else if (type == QStringLiteral("agent_permission_resolved"))
+    {
+        emit permissionResolved(payload);
+    }
+    else if (type == QStringLiteral("agent_task_progress"))
+    {
+        emit taskProgressReceived(payload);
+    }
+    else if (type == QStringLiteral("agent_task_complete"))
+    {
+        emit taskCompleteReceived(payload);
     }
 }
 
@@ -158,6 +215,21 @@ void IpcClient::sendSpeechFinished(const QString &utteranceId)
     QJsonObject payload;
     payload[QStringLiteral("utterance_id")] = utteranceId;
     sendEnvelope(QStringLiteral("speech_finished"), payload);
+}
+
+void IpcClient::sendPermissionResponse(const QString &requestId, const QString &decision)
+{
+    QJsonObject payload;
+    payload[QStringLiteral("request_id")] = requestId;
+    payload[QStringLiteral("decision")] = decision;
+    sendEnvelope(QStringLiteral("agent_permission_response"), payload);
+}
+
+void IpcClient::sendTaskCancel()
+{
+    QJsonObject payload;
+    payload[QStringLiteral("client_id")] = m_clientId;
+    sendEnvelope(QStringLiteral("task_cancel"), payload);
 }
 
 void IpcClient::sendAudioStreamStart(const QString &streamId)

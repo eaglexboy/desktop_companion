@@ -41,8 +41,8 @@ Window {
     onAvatarOffsetYChanged: applyMask()
     readonly property bool moving: slideAnim.running
     // Per-frame, so the bubble rides along with the avatar while it runs.
-    onSlideXChanged: speechBubble.avatarLeft = slideX
-    onSlideYChanged: speechBubble.avatarTop = slideY
+    onSlideXChanged: speechBubble.avatarLeft = permissionPrompt.avatarLeft = slideX
+    onSlideYChanged: speechBubble.avatarTop = permissionPrompt.avatarTop = slideY
 
     ParallelAnimation {
         id: slideAnim
@@ -111,6 +111,14 @@ Window {
     }
 
     property bool interactive: false
+    // What a background task is doing now (empty when none is); shown in the tray menu, which also stops it.
+    property string taskDescription: ""
+    // Jobs running or waiting, and the task the description is about.
+    property int taskCount: 0
+    property string describedTask: ""
+    // A plan of several tasks: how far along it is (-1 when none), and the task that stands for it.
+    property int planPercent: -1
+    property string planTask: ""
     property bool hidden: false
     property bool capturingActive: false
     property string activeStreamId: ""
@@ -146,15 +154,41 @@ Window {
         if (config && config.voice && typeof config.voice.volume === "number")
             speechOutput.volume = Math.max(0.0, Math.min(1.0, config.voice.volume));
     }
+    // The overlay's own text (`config.ui`), in the language the daemon says the
+    // screen is in. The English here shows until a daemon has said.
+    property var uiStrings: ({})
+    readonly property var uiDefaults: ({
+            "input.placeholder": "Say something...",
+            "input.talk": "PTT",
+            "tray.name": "Deskmate companion",
+            "tray.working": "Deskmate companion: working on a task",
+            "tray.working_plan": "Deskmate companion: working on a task ({percent}% of the plan)",
+            "tray.show": "Show companion",
+            "tray.talk": "Talk to companion…",
+            "tray.close_input": "Close input",
+            "tray.stop": "Stop the task ({task})",
+            "tray.stop_plan": "Stop the task ({task}, plan {percent}%)",
+            "tray.stop_all": "Stop all tasks ({count})",
+            "tray.some_task": "working",
+            "tray.quit": "Quit"
+        })
+    // `values` fill the {names} in the line.
+    function line(key, values) {
+        let text = root.uiStrings[key] || root.uiDefaults[key] || "";
+        for (const name in values || {})
+            text = text.split("{" + name + "}").join(values[name]);
+        return text;
+    }
+    function applyUiConfig(config) {
+        if (config && config.ui)
+            root.uiStrings = config.ui;
+    }
     // Sentences of the current reply spoken so far (shown in the bubble).
     property var bubbleSentences: []
-    // Right-to-left languages (Arabic, Hebrew, Persian, Urdu) flow right-to-left
-    // in the bubble. Decided per reply from the daemon's `reply_language` (the
-    // dominant language of a mixed reply); the client does no detection of its own.
+    // A right-to-left reply flows right-to-left in the bubble. The daemon says
+    // so per reply (`reply_rtl`, for the dominant language of a mixed reply),
+    // from its language files; the client keeps no list of its own.
     property bool bubbleRtl: false
-    function isRtlLanguage(tag) {
-        return /^(ar|he|fa|ur)(-|$)/i.test(tag || "");
-    }
     // The bubble shows the most recent sentences that fit ~240 chars, so a
     // missed sentence can still be read while the reply continues.
     readonly property string bubbleText: {
@@ -296,6 +330,7 @@ Window {
                     root.slideTo(x - screens[i].virtualX, y - screens[i].virtualY, durationMs || 0, sameOutput);
                 }
                 speechBubble.place(screens[i].name, root.slideX, root.slideY, screens[i].width, screens[i].height);
+                permissionPrompt.place(screens[i].name, root.slideX, root.slideY, screens[i].width, screens[i].height);
                 root.hidden = hiddenFlag;
                 return;
             }
@@ -320,6 +355,7 @@ Window {
         const p = root.lastPlacement;
         root.anchoredScreenName = "";          // force a re-home to the output
         speechBubble.anchoredScreenName = "";  // the bubble's surface is lost with the displays too
+        permissionPrompt.anchoredScreenName = "";
         if (p)
             root.applyPosition(p.x, p.y, p.screen, false, 0);
         if (!root.visible)
@@ -343,7 +379,7 @@ Window {
         bubbleHideTimer.stop();
         if ((chunk.chunk_seq || 0) === 0) {
             root.bubbleSentences = [];
-            root.bubbleRtl = root.isRtlLanguage(chunk.reply_language || chunk.language);
+            root.bubbleRtl = chunk.reply_rtl === true;
         }
         if (chunk.text) {
             const spoken = root.bubbleSentences.slice();
@@ -353,6 +389,31 @@ Window {
         avatar3d.controller.setVisemeTimeline(chunk.visemes || []);
         speechPlayer.source = "file://" + chunk.wav_path;
         speechPlayer.play();
+    }
+
+    // The piece that was playing is over, or could not be played at all: the
+    // next one, or the end of what was being said.
+    function chunkOver() {
+        if (root.activeUtteranceId === "")
+            return;
+        avatar3d.controller.clearVisemeWeights();
+        if (root.speechQueue.length > 0) {
+            root.playNextChunk();
+        } else if (root.activeChunkFinal) {
+            root.ipc.sendSpeechFinished(root.activeUtteranceId);
+            root.activeUtteranceId = "";
+            bubbleHideTimer.restart();  // linger so the last sentence can be read
+        }
+    // else: a non-final chunk finished before the next one was
+    // synthesized -- stay armed; onSpeechReceived resumes playback.
+    }
+
+    // A missing or broken audio file never starts, so it never stops either, and
+    // the bubble would stay up for good.
+    function skipUnplayableChunk() {
+        // Only if it is still the one loaded: something new may have cut in.
+        if (speechPlayer.mediaStatus === MediaPlayer.InvalidMedia && speechPlayer.playbackState === MediaPlayer.StoppedState)
+            root.chunkOver();
     }
 
     function startCapture() {
@@ -470,6 +531,8 @@ Window {
             anchors.left: parent.left
             visible: root.interactive
             pushToTalkMode: root.shortcutsConfig.push_to_talk_mode || "hold"
+            placeholder: root.line("input.placeholder")
+            talkLabel: root.line("input.talk")
 
             onTextSubmitted: function (text) {
                 root.ipc.sendUserTextInput(text);
@@ -492,18 +555,13 @@ Window {
         onPlaybackStateChanged: {
             idleBehaviors.soundWaves = !root.hasFace && playbackState === MediaPlayer.PlayingState;
             idleBehaviors.speaking = playbackState === MediaPlayer.PlayingState;
-            if (playbackState === MediaPlayer.StoppedState && root.activeUtteranceId !== "") {
-                avatar3d.controller.clearVisemeWeights();
-                if (root.speechQueue.length > 0) {
-                    root.playNextChunk();
-                } else if (root.activeChunkFinal) {
-                    root.ipc.sendSpeechFinished(root.activeUtteranceId);
-                    root.activeUtteranceId = "";
-                    bubbleHideTimer.restart();  // linger so the last sentence can be read
-                }
-                // else: a non-final chunk finished before the next one was
-                // synthesized -- stay armed; onSpeechReceived resumes playback.
-            }
+            if (playbackState === MediaPlayer.StoppedState)
+                root.chunkOver();
+        }
+        onMediaStatusChanged: {
+            // later, as the player is still in the middle of reporting this one
+            if (mediaStatus === MediaPlayer.InvalidMedia)
+                Qt.callLater(root.skipUnplayableChunk);
         }
     }
 
@@ -668,9 +726,49 @@ Window {
     Connections {
         target: root.ipc
 
+        // Open questions are sent again on reconnecting, so none is kept without a connection.
+        function onConnectedChanged() {
+            if (!root.ipc.connected) {
+                permissionPrompt.clear();
+                // The daemon says again what is running when it is back.
+                root.taskDescription = "";
+                root.describedTask = "";
+                root.taskCount = 0;
+                root.planPercent = -1;
+                root.planTask = "";
+            }
+        }
+        function onTaskProgressReceived(payload) {
+            if (payload.scope === "plan") {
+                root.planPercent = payload.percent === undefined ? -1 : payload.percent;
+                root.planTask = payload.task_id || "";
+            }
+            root.taskDescription = payload.description || root.line("tray.some_task");
+            root.describedTask = payload.task_id || "";
+            root.taskCount = payload.jobs || 1;
+        }
+        function onTaskCompleteReceived(payload) {
+            // One task ending leaves the others to be stopped from the tray.
+            root.taskCount = payload.jobs || 0;
+            if (root.taskCount === 0)
+                root.taskDescription = "";
+            else if (root.taskDescription === "" || payload.task_id === root.describedTask)
+                root.taskDescription = root.line("tray.some_task");
+            if (!payload.task_id || payload.task_id === root.planTask) {
+                root.planPercent = -1;
+                root.planTask = "";
+            }
+        }
+        function onPermissionRequested(payload) {
+            permissionPrompt.add(payload);
+        }
+        function onPermissionResolved(payload) {
+            permissionPrompt.remove(payload.request_id);
+        }
         function onWelcomeReceived(manifest, config, assetDir) {
             root.deskmateDataDir = assetDir;
             root.applyVoiceConfig(config);
+            root.applyUiConfig(config);
             root.shortcutsConfig = config.shortcuts || {};
             if (config.presence && config.presence.avatar_width_px > 0 && config.presence.avatar_height_px > 0) {
                 root.avatarWidth = config.presence.avatar_width_px;
@@ -703,9 +801,11 @@ Window {
             }
         }
 
-        // Pushed when config.toml changes ([voice.tts] volume, live).
+        // Pushed when config.toml changes ([voice.tts] volume, live) or the
+        // language of the screen does.
         function onConfigUpdateReceived(config) {
             root.applyVoiceConfig(config);
+            root.applyUiConfig(config);
         }
 
         function onPositionChanged(x, y, screenName, durationMs, hiddenFlag) {
@@ -825,26 +925,37 @@ Window {
         id: tray
         visible: true
         icon.name: "face-smile"
-        tooltip: "Deskmate companion"
+        tooltip: root.taskDescription === "" ? root.line("tray.name") : root.planPercent >= 0 ? root.line("tray.working_plan", {
+            percent: root.planPercent
+        }) : root.line("tray.working")
         onActivated: function (reason) {
             if (reason === Platform.SystemTrayIcon.Trigger)
                 root.showCompanion();
         }
         menu: Platform.Menu {
             Platform.MenuItem {
-                text: "Show companion"
+                text: root.line("tray.show")
                 onTriggered: root.showCompanion()
             }
             Platform.MenuItem {
-                text: root.interactive ? "Close input" : "Talk to companion…"
+                text: root.line(root.interactive ? "tray.close_input" : "tray.talk")
                 onTriggered: {
                     root.showCompanion();
                     root.interactive = !root.interactive;
                 }
             }
+            Platform.MenuItem {
+                visible: root.taskDescription !== ""
+                text: root.line(root.taskCount > 1 ? "tray.stop_all" : root.planPercent >= 0 ? "tray.stop_plan" : "tray.stop", {
+                    task: root.taskDescription,
+                    percent: root.planPercent,
+                    count: root.taskCount
+                })
+                onTriggered: root.ipc.sendTaskCancel()
+            }
             Platform.MenuSeparator {}
             Platform.MenuItem {
-                text: "Quit"
+                text: root.line("tray.quit")
                 // Exit code 3 is excluded from the service's restart policy,
                 // so this is the one way to stop the overlay for good.
                 onTriggered: Qt.exit(3)
@@ -856,6 +967,15 @@ Window {
         id: bubbleHideTimer
         interval: 3500
         onTriggered: root.bubbleSentences = []
+    }
+
+    PermissionPrompt {
+        id: permissionPrompt
+        avatarWidth: root.avatarWidth
+        avatarHeight: root.avatarHeight
+        onAnswered: function (requestId, decision) {
+            root.ipc.sendPermissionResponse(requestId, decision);
+        }
     }
 
     SpeechBubble {

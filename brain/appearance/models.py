@@ -155,6 +155,15 @@ def caps_path(model_file: Path) -> Path:
     return model_file.with_name(f"{model_file.stem}.caps.json")
 
 
+def model_has_face(model_file: Path, capabilities: dict | None) -> bool:
+    """Whether a look of this installed model has a mouth and eyes that move: its own
+    shape keys (`capabilities`, from its `.caps.json`), or a face sidecar the build
+    draws them from."""
+    return bool((capabilities or {}).get("has_face", False)) or (
+        face_sidecar_path(model_file).is_file()
+    )
+
+
 def body_profile(
     deploy_dir: Path, base_template: str, templates: dict | None = None
 ) -> BodyProfile:
@@ -805,19 +814,17 @@ from brain.appearance.model_animations import (  # noqa: F401 -- re-exported
     retarget_all_libraries,
     retarget_library_onto,
 )
-
+from brain.appearance.model_conversion import (  # noqa: F401 -- re-exported
+    body_meshes,
+    convert_mixamo_body,
+    convert_rig_body,
+    convert_sketchfab_body,
+    rebind_mesh,
+    rig_body,
+)
 from brain.appearance.model_matrix import (  # noqa: F401 -- re-exported
     _describe_animations,
     animation_gaps,
     animation_matrix,
     animation_support,
-)
-
-from brain.appearance.model_conversion import (  # noqa: F401 -- re-exported
-    body_meshes,
-    rebind_mesh,
-    convert_mixamo_body,
-    convert_rig_body,
-    convert_sketchfab_body,
-    rig_body,
 )

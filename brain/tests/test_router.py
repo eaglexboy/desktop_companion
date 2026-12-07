@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
+import httpx
 import pytest
 
-from brain.config import Settings
-from brain.llm_pool import LLMClient, LLMPool, Message
+from brain.config import LLMLocalConfig, Settings
+from brain.llm_pool import LLMClient, LLMPool, LocalLLMClient, Message
 from brain.router import ReplyFormat, Router, build_router
 
 
@@ -681,3 +684,98 @@ async def test_other_requests_still_go_to_the_model_when_it_picks_tools(
     result = await router.handle(text, system_prompt="sys")
 
     assert result.text == "model reply"
+
+
+async def test_an_agents_request_waits_longer_than_a_chat_reply():
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions["timeout"]["read"])
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "ok"}}]}
+        )
+
+    config = LLMLocalConfig(base_url="http://x/v1", model="m", timeout_s=30)
+    client = LocalLLMClient(config)
+    client._http = httpx.AsyncClient(
+        base_url=config.base_url,
+        timeout=config.timeout_s,
+        transport=httpx.MockTransport(handler),
+    )
+    pool = LLMPool([("local", client, [])])
+    router = Router(local_pool=pool, cloud_pool=LLMPool([]), classifier=None)
+    messages = [{"role": "user", "content": "hi"}]
+    await router.agent_chat(
+        messages, max_tokens=5, backend="local", timeout_s=180
+    )
+    await pool.chat(messages)
+    assert seen == [180, 30]
+    await client.aclose()
+
+
+def _agent_router(handler, **config):
+    config = LLMLocalConfig(base_url="http://x/v1", model="m", **config)
+    client = LocalLLMClient(config)
+    client._http = httpx.AsyncClient(
+        base_url=config.base_url, transport=httpx.MockTransport(handler)
+    )
+    pool = LLMPool([("local", client, [])])
+    router = Router(local_pool=pool, cloud_pool=LLMPool([]), classifier=None)
+    return router, pool, client
+
+
+def _answering(asked, status_of):
+    def handler(request):
+        payload = json.loads(request.content)
+        asked.append(payload.get("response_format"))
+        status = status_of(payload)
+        return httpx.Response(
+            status, json={"choices": [{"message": {"content": "{}"}}]}
+        )
+
+    return handler
+
+
+_HI = [{"role": "user", "content": "hi"}]
+_JSON_MODE = {"type": "json_object"}
+
+
+async def test_only_an_agents_request_asks_for_json():
+    asked = []
+    router, pool, client = _agent_router(_answering(asked, lambda p: 200))
+    await router.agent_chat(_HI, max_tokens=5, backend="local")
+    await pool.chat(_HI)
+    assert asked == [_JSON_MODE, None]
+    await client.aclose()
+
+
+async def test_a_server_without_json_mode_is_asked_without_it_from_then_on():
+    asked = []
+    refuses = _answering(
+        asked, lambda p: 400 if "response_format" in p else 200
+    )
+    router, _, client = _agent_router(refuses)
+    for _ in range(2):
+        await router.agent_chat(_HI, max_tokens=5, backend="local")
+    assert asked == [_JSON_MODE, None, None]
+    await client.aclose()
+
+
+async def test_a_request_refused_for_another_reason_keeps_json_mode():
+    asked = []
+    router, _, client = _agent_router(_answering(asked, lambda p: 400))
+    with pytest.raises(RuntimeError):
+        await router.agent_chat(_HI, max_tokens=5, backend="local")
+    assert asked == [_JSON_MODE, None]
+    assert client._no_json_mode is False
+    await client.aclose()
+
+
+async def test_json_mode_is_left_off_while_the_model_reasons():
+    asked = []
+    router, _, client = _agent_router(
+        _answering(asked, lambda p: 200), reasoning=True
+    )
+    await router.agent_chat(_HI, max_tokens=5, backend="local")
+    assert asked == [None]
+    await client.aclose()

@@ -65,12 +65,14 @@ class ImportResult:
     messages: list[str] = field(default_factory=list)
 
 
-def fetch_git(url: str, into: Path) -> str:
+def fetch_git(url: str, into: Path, ref: str = "") -> str:
     """Shallow-clones an https repository into `into` and returns the commit.
     Symlinks are checked out as plain files, so a hostile repo cannot make a
     skill point outside its own directory."""
     if not url.startswith("https://"):
         raise ValueError("only https:// repositories are accepted")
+    if ref and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", ref):
+        raise ValueError("not a branch or tag name")
     env = {
         k: v
         for k, v in os.environ.items()
@@ -89,6 +91,7 @@ def fetch_git(url: str, into: Path) -> str:
         "--depth",
         "1",
         "--no-tags",
+        *(["--branch", ref] if ref else []),
         "--",
         url,
         str(into),
@@ -109,6 +112,27 @@ def fetch_git(url: str, into: Path) -> str:
         text=True,
     )
     return out.stdout.strip()
+
+
+def normalize_repo_url(url: str) -> tuple[str, str, str]:
+    """(clone address, branch or tag, folder inside the repository) for what a
+    person pastes. A GitHub page address (`.../blob/main/skills/x/SKILL.md`,
+    `.../tree/main/skills`, or a plain `github.com/owner/repo`) becomes the
+    repository's address, the branch it names and the folder to look in; any
+    other address is returned as it is."""
+    url = url.strip()
+    m = re.fullmatch(
+        r"https://(?:www\.)?github\.com/([^/\s?#]+)/([^/\s?#]+?)(?:\.git)?"
+        r"(?:/(blob|tree)/([^/\s?#]+)(?:/([^\s?#]*))?)?/?(?:[?#].*)?",
+        url,
+    )
+    if not m:
+        return url, "", ""
+    owner, repo, kind, ref, path = m.groups()
+    path = (path or "").strip("/")
+    if kind == "blob" and path:
+        path = path.rpartition("/")[0]  # the file's folder
+    return f"https://github.com/{owner}/{repo}.git", ref or "", path
 
 
 def find_skill_dirs(root: Path) -> list[Path]:
@@ -140,6 +164,7 @@ def install(
     with_scripts: bool = False,
     force: bool = False,
     accept_findings: bool = False,
+    env_hints: tuple[str, ...] = (),
 ) -> ImportResult:
     if not _SOURCE_RE.fullmatch(source):
         raise ValueError(f"invalid source label {source!r}")
@@ -216,9 +241,75 @@ def install(
         commit=commit,
         origin=origin,
         category=category,
+        env_hints=env_hints,
     )
     r.ok = True
     return r
+
+
+def inspect_skill(skill_dir: Path, dest_root: Path, *, source: str) -> dict:
+    """What `install` would do with one skill, without doing it, for a person
+    choosing which to install. `status` is `ok`, `review` (instructions that
+    look like prompt injection: installable only if accepted), `installed`
+    (already there: installable only to replace it) or `refused`."""
+    try:
+        skill = load_skill_dir(skill_dir)
+    except (SkillParseError, OSError, UnicodeDecodeError) as exc:
+        return {
+            "name": skill_dir.name,
+            "description": "",
+            "status": "refused",
+            "reason": f"not a valid skill: {exc}",
+        }
+    out: dict = {
+        "name": skill.name,
+        "description": skill.description,
+        "license": skill.license,
+        "has_scripts": skill.has_scripts,
+        "status": "ok",
+        "reason": "",
+        "warnings": list(skill.warnings),
+        "findings": [],
+        "dangerous_tools": [],
+        "tier": "",
+    }
+    links = find_symlinks(skill_dir)
+    if links:
+        out.update(status="refused", reason="the package contains symlinks")
+        return out
+    if _package_size(skill_dir) > MAX_PACKAGE_BYTES:
+        out.update(
+            status="refused",
+            reason=f"the package is larger than {MAX_PACKAGE_BYTES // MEGABYTE} MiB",
+        )
+        return out
+    findings = scan_skill(skill)
+    dangerous = dangerous_tools(skill)
+    tier = classify(
+        imported=True,
+        findings=findings,
+        dangerous=dangerous,
+        has_scripts=skill.has_scripts,
+    )
+    out["findings"] = [
+        {
+            "severity": f.severity,
+            "name": f.name,
+            "where": f.where,
+            "matched": f.matched.strip()[:120],
+        }
+        for f in findings
+    ]
+    out["dangerous_tools"] = list(dangerous)
+    out["tier"] = tier.value
+    if any(f.severity == "high" for f in findings):
+        out.update(
+            status="review",
+            reason="the instructions look like a prompt-injection attempt",
+        )
+    if (dest_root / source / skill.name).exists():
+        out.update(status="installed", reason="already installed")
+    return out
 
 
 def _write_provenance(
@@ -230,6 +321,7 @@ def _write_provenance(
     commit: str,
     origin: str,
     category: str,
+    env_hints: tuple[str, ...] = (),
 ) -> None:
     lines = [
         f"source = {_toml_str(source)}",
@@ -241,6 +333,7 @@ def _write_provenance(
         f"trust_tier = {_toml_str(r.tier.value if r.tier else '')}",
         f"scripts_in_source = {'true' if skill.has_scripts else 'false'}",
         f"scripts_installed = {'true' if r.scripts_installed else 'false'}",
+        "env_hints = [" + ", ".join(_toml_str(h) for h in env_hints) + "]",
         "dangerous_tools = ["
         + ", ".join(_toml_str(t) for t in r.dangerous_tools)
         + "]",
@@ -308,8 +401,9 @@ def main(argv: list[str] | None = None) -> int:
 
     dest = args.dest
     if dest is None:
-        from brain.config import load_settings
+        from brain.config import load_service_environment, load_settings
 
+        load_service_environment()
         dest = load_settings().skills_dir
     dest = dest.expanduser()
 
@@ -356,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
                 origin=origin,
                 category=(
                     d.parent.relative_to(root).as_posix()
-                    if d.parent != root
+                    if d != root and d.parent != root
                     else ""
                 ),
                 with_scripts=args.with_scripts,

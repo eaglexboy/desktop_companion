@@ -1,0 +1,20 @@
+# French.
+
+name = "French"
+native_name = "français"
+priority = 30
+grammatical_gender = true  # speakers and listeners are marked for gender
+codes = ["fra", "fre"]
+
+# Telling this language apart in typed text.
+[identify]
+stopwords = [
+    "au", "avec", "bonjour", "comment", "dans", "de", "des", "du", "est", "et",
+    "je", "la", "le", "les", "mais", "me", "merci", "mon", "non", "nous", "oui",
+    "pas", "pour", "que", "quoi", "sont", "ta", "ton", "très", "tu", "un",
+    "une", "votre", "vous",
+]
+accents = "çèêëîôûœ"
+
+[speech]
+clause_words = ["mais"]

@@ -17,7 +17,10 @@ from brain.llm_pool import (
     LLMPool,
     LocalLLMClient,
     build_cloud_client,
+    json_reply,
+    request_timeout,
 )
+from brain.locales import alternation, words
 
 logger = logging.getLogger(__name__)
 
@@ -97,40 +100,15 @@ class ToolSpec:
 # Starter keyword pre-filter for the two built-in appearance tools, for
 # models without native tool-calling. Inherently fuzzy; expect to tune
 # empirically rather than treat this list as exhaustive.
-_CHANGE_APPEARANCE_KEYWORDS = (
-    "change your look",
-    "change your appearance",
-    "new look",
-    "new outfit",
-    "wear a",
-    "wear some",
-    "put on a",
-    "put on some",
-    "redesign yourself",
-    "try a different look",
-    "dress differently",
-)
-_REVERT_APPEARANCE_KEYWORDS = (
-    "go back to your old look",
-    "revert your look",
-    "undo your look",
-    "change back",
-    "old appearance",
-    "previous look",
-    "back to version",
-    "restore version",
-    "revert to version",
-    "roll back to version",
-)
+_CHANGE_APPEARANCE_KEYWORDS = words("appearance", "change_keywords")
+_REVERT_APPEARANCE_KEYWORDS = words("appearance", "revert_keywords")
 
 # A rollback that names a look by number ("go back to version 44", "restore look #7") is
 # unambiguous, so it never goes to the model, even when the model picks tools (skills on):
 # it sometimes answers in conversation instead of calling the tool, and the look stays put.
 # A vaguer request ("go back to how you looked") is left to the model.
 _ROLLBACK_TO_VERSION = re.compile(
-    r"\b(?:go back|revert|roll ?back|restore|switch back|change back)\b(?:\s+(?:to|your|the|my|that|this|old))*"
-    r"\s+(?:version|look|appearance|v)\s*(?:number\s*)?#?\s*\d+\s*(?:[.!?,]|$|\s+(?:please|pls|thanks|now)\b)",
-    re.IGNORECASE,
+    alternation("appearance", "rollback"), re.IGNORECASE
 )
 
 
@@ -168,6 +146,64 @@ class Router:
         handler: ToolHandler,
     ) -> None:
         self._tools[name] = ToolSpec(name, description, parameters, handler)
+
+    def routing_chat(self) -> Callable[[str, int], Awaitable[str]] | None:
+        """The small routing model as `chat(prompt, max_tokens)`, for choosing
+        between skills (brain/skills/selection.py); None if there is none."""
+        client = self._classifier
+        if client is None:
+            return None
+
+        async def chat(prompt: str, max_tokens: int) -> str:
+            with llm_purpose("skill_select"):
+                return await client.chat(
+                    [{"role": "user", "content": prompt}],
+                    max_tokens=max_tokens,
+                )
+
+        return chat
+
+    def observe_capacity(self, capacity) -> None:
+        """Tell the capacity governor what the providers answer: a 429 holds
+        agents off that provider, and usage counts toward its per-minute limit.
+        """
+        for pool in (self._local_pool, self._cloud_pool):
+            pool.on_rate_limited = capacity.rate_limited
+            pool.on_usage = capacity.record_tokens
+
+    def agent_backend(self, preference: str = "auto") -> str:
+        """Where an agent's requests go. "auto": the best cloud provider if
+        there is one and routing allows it, else the local server; "local";
+        "cloud": the best cloud provider if there is one."""
+        if preference == "local":
+            return "local"
+        if not self._cloud_pool.is_empty and (
+            preference == "cloud"
+            or self._escalation_threshold != "always_local"
+        ):
+            return self._cloud_pool.first_name or "local"
+        return "local"
+
+    async def agent_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int,
+        backend: str,
+        timeout_s: float | None = None,
+    ) -> tuple[str, str]:
+        """One model request for an agent, on the pool `backend` names
+        ("local" or a cloud provider). Returns (provider, text). An agent's
+        reply is one JSON object, so a local server is asked for only that."""
+        pool = self._local_pool if backend == "local" else self._cloud_pool
+        token = request_timeout.set(timeout_s)
+        json_token = json_reply.set(True)
+        try:
+            with llm_purpose("agent"):
+                return await pool.chat(messages, max_tokens=max_tokens)
+        finally:
+            json_reply.reset(json_token)
+            request_timeout.reset(token)
 
     @property
     def tools(self) -> dict[str, ToolSpec]:

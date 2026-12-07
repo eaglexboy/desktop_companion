@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+
 from blender import pack_profiles, rigs, sketchfab
 from blender.animation_library import (
     is_retargeted,
@@ -14,12 +15,11 @@ from blender.animation_library import (
     rig_sidecar,
 )
 from brain.appearance import bundle
+from brain.appearance import models as core
 from brain.appearance.spec import (
     hold_reason,
     load_templates_catalog,
 )
-
-from brain.appearance import models as core
 
 
 def _print_matrix(deploy_dir: Path) -> None:

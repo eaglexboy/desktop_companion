@@ -44,6 +44,13 @@ LOCKED_TABLES = {
     "server": "Network binding and authentication: a wrong value locks you out. Edit config.toml.",
     "storage": "Where your data lives: moving it needs the files moved too. Edit config.toml.",
 }
+# Single settings the Admin app may show but not change.
+_WATCHING = "Reduces what is recorded about skills. Change it in config.toml (later also in the companion's own settings)."
+LOCKED_FIELDS = {
+    "skills.typed_counts_as_approved": "Widens what skills may do without asking. Change it in config.toml (later also in the companion's own settings).",
+    "skills.file_audit": _WATCHING,
+    "skills.file_audit_by_skill": _WATCHING,
+}
 HIDDEN_TABLES = {"language"}  # has its own page
 SECRET_NAMES = re.compile(r"(^|_)(api_key|secret|password|token)$")
 LIVE = {("voice", "tts", "volume"), ("presence", "show_speech_bubble")}
@@ -202,6 +209,7 @@ def _groups(
         dotted = ".".join(field_path)
         present, raw_value = _lookup(raw, field_path)
         secret = _is_secret(name)
+        field_locked = locked_reason or LOCKED_FIELDS.get(dotted)
         entry: dict[str, Any] = {
             "path": field_path,
             "key": name,
@@ -213,9 +221,9 @@ def _groups(
             "help": HELP.get(dotted, ""),
             "apply": _restart_for(tuple(field_path)),
             "secret": secret,
-            "locked": bool(locked_reason) or secret,
+            "locked": bool(field_locked) or secret,
             "locked_reason": (
-                locked_reason
+                field_locked
                 or (
                     "Secrets are not shown or edited here: use an env:NAME reference in config.toml."
                     if secret

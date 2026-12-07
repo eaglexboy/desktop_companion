@@ -409,6 +409,35 @@ def test_model_with_a_face_map_gets_blink_and_lip_sync_overlays(tmp_path):
     )
 
 
+def test_a_face_map_is_drawn_even_when_the_spec_says_faceless(tmp_path):
+    """A look saved with `has_face: false` (the Build page once filled it from the model
+    file, which has no mouth of its own) must not take the drawn face off the model.
+    """
+    custom_dir = tmp_path / "deploy" / "assets" / "custom_templates"
+    custom_dir.mkdir(parents=True)
+    _box_glb_under_rotated_parent(custom_dir / "painted.glb")
+    (custom_dir / "painted.face.json").write_text(
+        json.dumps(
+            {
+                "skin": "#D37454",
+                "eye_l": {"x": 0.3, "z": 0.7, "w": 0.15, "h": 0.2},
+                "eye_r": {"x": 0.7, "z": 0.7, "w": 0.15, "h": 0.2},
+                "mouth": {"x": 0.5, "z": 0.4, "w": 0.3, "h": 0.1},
+            }
+        )
+    )
+    result, _, build_json = _compile(
+        _minimal_spec(base_template="custom:painted", has_face=False),
+        tmp_path,
+        "painted",
+    )
+    assert result.returncode == 0, result.stderr
+    assert build_json["has_face"] is True
+    assert build_json["speech_indicator_mode"] == "viseme_shapekeys"
+    assert len(build_json["viseme_shape_keys"]) == 9
+    assert build_json["blink_shape_keys"] == ["blink"]
+
+
 def test_a_face_map_can_add_a_tongue_and_a_plain_inside_for_a_cartoon_mouth(
     tmp_path,
 ):

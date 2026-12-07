@@ -1,6 +1,6 @@
 [project]
 name = "deskmate-brain"
-version = "1.8.0"
+version = "1.9.0"
 description = "Local brain daemon for the deskmate desktop companion agent"
 requires-python = ">=3.11"
 dependencies = [
@@ -51,6 +51,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["brain*"]
+
+[tool.setuptools.package-data]
+"brain.locales" = ["*.toml"]
 
 [tool.ruff]
 line-length = 80

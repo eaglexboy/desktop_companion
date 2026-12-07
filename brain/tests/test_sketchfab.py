@@ -27,7 +27,12 @@ def test_a_sketchfab_export_is_recognised_by_its_generator():
         {"asset": {"generator": "Sketchfab-16.87.0", "version": "2.0"}}
     )
     assert not sketchfab.is_sketchfab(
-        {"asset": {"generator": "Khronos glTF Blender I/O v4.2", "version": "2.0"}}
+        {
+            "asset": {
+                "generator": "Khronos glTF Blender I/O v4.2",
+                "version": "2.0",
+            }
+        }
     )
     assert not sketchfab.is_sketchfab({})
 
@@ -35,14 +40,18 @@ def test_a_sketchfab_export_is_recognised_by_its_generator():
 def test_sketchfabs_name_suffixes_and_the_importers_helper_bones_are_taken_off():
     assert sketchfab.clean_name("CC_Base_Head_038") == "CC_Base_Head"
     assert (
-        sketchfab.clean_name("CC_Base_L_Hand_055_scaleCompensation") == "CC_Base_L_Hand"
+        sketchfab.clean_name("CC_Base_L_Hand_055_scaleCompensation")
+        == "CC_Base_L_Hand"
     )
     assert (
         sketchfab.clean_name("spine_01_x_04") == "spine_01_x"
     )  # one suffix only: spine_01 is the author's
     assert sketchfab.clean_name("RL_BoneRoot_01") == "RL_BoneRoot"
     assert sketchfab.clean_name("c_subneck_1_x_09") == "c_subneck_1_x"
-    assert sketchfab.clean_name("CC_Base_L_ThighTwist01_00") == "CC_Base_L_ThighTwist01"
+    assert (
+        sketchfab.clean_name("CC_Base_L_ThighTwist01_00")
+        == "CC_Base_L_ThighTwist01"
+    )
     assert sketchfab.clean_name("Head") == "Head"  # nothing to take off
     assert sketchfab.is_helper_bone(
         "Hip_02_scaleCompensation"
@@ -129,7 +138,9 @@ def test_credits_come_from_the_assets_extras():
 def test_installed_models_credits_are_recorded_beside_them(tmp_path):
     model = tmp_path / "mech.glb"
     models.credits_path(model).write_text(
-        json.dumps({"title": "Mech", "author": "Someone", "license": "CC-BY-4.0"})
+        json.dumps(
+            {"title": "Mech", "author": "Someone", "license": "CC-BY-4.0"}
+        )
     )
     assert models.read_credits(model) == {
         "title": "Mech",
@@ -232,14 +243,17 @@ def test_a_sketchfab_download_is_cleaned_up_for_use_as_a_body(tmp_path):
     assert sketchfab.is_sketchfab(_gltf(source))
     before = _gltf(source)
     assert any(
-        n.get("name", "").endswith("_scaleCompensation") for n in before["nodes"]
+        n.get("name", "").endswith("_scaleCompensation")
+        for n in before["nodes"]
     )
 
     cleaned = models.convert_sketchfab_body(source, tmp_path / "out")
     gltf = _gltf(cleaned)
     names = [n.get("name", "") for n in gltf["nodes"]]
     joints = {
-        gltf["nodes"][j]["name"] for skin in gltf["skins"] for j in skin["joints"]
+        gltf["nodes"][j]["name"]
+        for skin in gltf["skins"]
+        for j in skin["joints"]
     }
 
     assert joints == {
@@ -247,12 +261,16 @@ def test_a_sketchfab_download_is_cleaned_up_for_use_as_a_body(tmp_path):
         "Spine",
         "Head",
     }  # the author's names, no helpers, no `_rootJoint`
-    assert not any(n.endswith("_scaleCompensation") or n == "_rootJoint" for n in names)
+    assert not any(
+        n.endswith("_scaleCompensation") or n == "_rootJoint" for n in names
+    )
     assert (
         "Icosphere" not in names and len(gltf["meshes"]) == 1
     )  # not the sphere the bones were shown with
     assert not any(
-        prim.get("targets") for mesh in gltf["meshes"] for prim in mesh["primitives"]
+        prim.get("targets")
+        for mesh in gltf["meshes"]
+        for prim in mesh["primitives"]
     )  # no shape keys
     assert (
         "animations" not in gltf or not gltf["animations"]
@@ -267,7 +285,9 @@ def test_a_sketchfab_download_is_cleaned_up_for_use_as_a_body(tmp_path):
         for m in gltf["meshes"]
         for p in m["primitives"]
     )
-    assert top == pytest.approx(1.7, abs=0.05)  # 170 cm, as metres, in glTF's Y-up
+    assert top == pytest.approx(
+        1.7, abs=0.05
+    )  # 170 cm, as metres, in glTF's Y-up
     assert sketchfab.credits(before)["attribution_required"]
 
 
@@ -314,7 +334,10 @@ bpy.ops.export_scene.gltf(filepath=sys.argv[-1], export_format="GLB", export_ani
 
 
 @pytest.mark.skipif(BLENDER is None, reason="blender binary not found on PATH")
-def test_a_figure_bound_lying_down_and_stood_up_by_its_animation_is_stood_up(tmp_path):
+def test_a_figure_bound_lying_down_and_stood_up_by_its_animation_is_stood_up(
+    tmp_path,
+):
+    assert BLENDER is not None
     script = tmp_path / "lying.py"
     script.write_text(_LYING)
     source = tmp_path / "lying.glb"
@@ -356,12 +379,17 @@ def test_a_figure_bound_lying_down_and_stood_up_by_its_animation_is_stood_up(tmp
     )
     gltf = _gltf(done)
     position = gltf["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
-    low, high = gltf["accessors"][position]["min"], gltf["accessors"][position]["max"]
+    low, high = (
+        gltf["accessors"][position]["min"],
+        gltf["accessors"][position]["max"],
+    )
     size = [h - l for h, l in zip(high, low)]  # glTF is Y-up
     assert size[1] > 2 * size[2], size
 
 
-def test_an_installed_models_credit_is_read_from_its_sidecar_for_the_listing(tmp_path):
+def test_an_installed_models_credit_is_read_from_its_sidecar_for_the_listing(
+    tmp_path,
+):
     model = tmp_path / "hero.glb"
     model.write_bytes(b"glTF")
     models.credits_path(model).write_text(
@@ -374,7 +402,8 @@ def test_an_installed_models_credit_is_read_from_its_sidecar_for_the_listing(tmp
         )
     )
     assert (
-        models.credit_line(models.read_credits(model)) == "Hero by Someone (CC-BY-4.0)"
+        models.credit_line(models.read_credits(model))
+        == "Hero by Someone (CC-BY-4.0)"
     )
 
 

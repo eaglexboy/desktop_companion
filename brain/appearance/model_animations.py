@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+
 from blender import pack_profiles
 from blender.animation_library import (
     REQUIRED_BONES,
@@ -19,7 +20,6 @@ from blender.animation_library import (
     library_folder,
     mixamo_derived_clips,
 )
-
 from brain.appearance import models as core
 
 

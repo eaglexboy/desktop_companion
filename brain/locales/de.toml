@@ -1,0 +1,24 @@
+# German.
+
+name = "German"
+native_name = "Deutsch"
+priority = 20
+grammatical_gender = true  # speakers and listeners are marked for gender
+codes = ["deu", "ger"]
+
+# What speakers of this language call languages, besides each `name`.
+[language_names]
+deutsch = "de"
+
+# Telling this language apart in typed text.
+[identify]
+stopwords = [
+    "aber", "auf", "bitte", "danke", "das", "dein", "dem", "den", "der", "die",
+    "du", "ein", "eine", "einen", "für", "hallo", "ich", "ist", "ja", "mein",
+    "mir", "mit", "nein", "nicht", "sehr", "sind", "und", "von", "was", "wie",
+    "wir", "zu",
+]
+accents = "äöüß"
+
+[speech]
+clause_words = ["aber"]

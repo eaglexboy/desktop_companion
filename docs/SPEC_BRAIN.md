@@ -34,7 +34,7 @@ The daemon exposes an asynchronous WebSocket IPC endpoint and an administrative 
 
 * **Multi-Client & Remote Access:** Local loopback only (`127.0.0.1:8765`), secured against browser-origin hijacking. Private mesh networking (Tailscale) and mobile PWA access are defined in [ADR_NETWORK_AND_MOBILE_STRATEGY.md](ADR_NETWORK_AND_MOBILE_STRATEGY.md).
 * **Autonomous Voice Selection & Cloning:** V1 implements baseline voice synthesis and interface accommodations; autonomous acoustic evolution is defined in [ADR_AUTONOMOUS_VOICE_SELECTION.md](ADR_AUTONOMOUS_VOICE_SELECTION.md).
-* **Skills & Sub-Agent Orchestration:** V1 reserves tool registration hooks, concurrency configuration keys (`max_parallel_slots`, `max_concurrency`, `max_script_workers`), and task state event schemas; deterministic script DAGs and cognitive sub-agents governed by the Inference Capacity Governor (ICG) are defined in [ADR_SKILLS_AND_AGENT_ORCHESTRATION.md](ADR_SKILLS_AND_AGENT_ORCHESTRATION.md). Third-party skills follow the open Agent Skills (`SKILL.md`) standard; V1 parses, vets and lists them (`brain/skills/agentskills.py`, `importer.py`, `safety.py`; `GET /api/skills` -> `installed`/`rejected`/`budget`) but never executes them or puts them in the prompt. Each skill is enabled/disabled and pinned through `python -m brain.skills.manage` or `POST /api/skills/state` (state in `skill_state`, `brain/skills/state.py`; imports start disabled; enabling needs a typed or clicked confirmation, a flagged skill its name typed; the model cannot reach either). `[llm.*] context_tokens` on every backend sizes the skills prompt budget (`brain/skills/context.py`). MCP tool servers are deferred: [ADR_MCP_INTEGRATION.md](ADR_MCP_INTEGRATION.md).
+* **Skills & Sub-Agent Orchestration:** sandboxed skills, agents and plans of tasks, governed by the Inference Capacity Governor (ICG), are defined in [ADR_SKILLS_AND_AGENT_ORCHESTRATION.md](ADR_SKILLS_AND_AGENT_ORCHESTRATION.md). Third-party skills follow the open Agent Skills (`SKILL.md`) standard; V1 parses, vets and lists them (`brain/skills/agentskills.py`, `importer.py`, `safety.py`; `GET /api/skills` -> `installed`/`rejected`/`budget`) but never executes them or puts them in the prompt. Each skill is enabled/disabled and pinned through `python -m brain.skills.manage` or `POST /api/skills/state` (state in `skill_state`, `brain/skills/state.py`; imports start disabled; enabling needs a typed or clicked confirmation, a flagged skill its name typed; the model cannot reach either). Permission questions for skill runs are asked by the daemon and answered by a click in the overlay (`brain/skills/approval.py`, `permissions.py`). `[llm.*] context_tokens` on every backend sizes the skills prompt budget (`brain/skills/context.py`). MCP tool servers are deferred: [ADR_MCP_INTEGRATION.md](ADR_MCP_INTEGRATION.md).
 * **Model-Written Body Scripts:** When the template/wardrobe catalogs cannot express a requested look, V1 records what was missing (`appearance.unmet` event and a memory note) and builds the closest catalog look. Having the model write sandboxed Blender code for a new body is defined in [ADR_GENERATED_BODIES.md](ADR_GENERATED_BODIES.md); the `generated:` template prefix is reserved.
 * **Configuration GUI:** `config.toml` can still be edited by hand. The Admin app's Settings page (`brain/config_editor.py`, served by the Admin app's own process so it works with the brain down) is a graphical alternative: every change is validated as `Settings` before anything is written, comments and layout are kept, the previous file is kept as `config.toml.bak`, secrets are never shown or changed, and `[server]`, `[storage]` and `[language]` are not editable there.
 
@@ -87,7 +87,8 @@ deploy_dir = "<path_to_deploy_storage>"
 base_url = "http://127.0.0.1:11434/v1"   # OpenAI-compatible local endpoint (vLLM, Ollama, etc.)
 model = "local-default-model"
 timeout_s = 30.0
-max_parallel_slots = 1                    # Total concurrent sequence slots (Slot 0 reserved for companion VIP)
+max_parallel_slots = 1                    # Requests the server really handles at once; one is always the companion's, agents get the rest
+lend_companion_slot = true                # While the companion is idle an agent may borrow its slot; taken back the moment you speak or type
 context_tokens = 8192                     # The loaded model's context window; skills size their prompt budget from it
 extra_body = {}                           # Arbitrary engine flags passed into request bodies
 
@@ -97,7 +98,9 @@ base_url = "https://api.example.com/v1"
 model = "cloud-reasoning-model"
 api_key = "env:DESKMATE_CLOUD_API_KEY"    # Direct string or environment reference
 timeout_s = 60.0
-max_concurrency = 4                       # Max parallel calls allowed to this provider
+max_concurrency = 4                       # Requests at once to this provider; one is kept for the companion
+requests_per_minute = 0                   # Agents wait above this many requests in a minute (0 = no limit)
+tokens_per_minute = 0                     # ...or this many tokens (0 = no limit)
 context_tokens = 8192                     # This model's context window (same field on every backend)
 capabilities = ["code", "complex_reasoning", "large_context"]
 priority = 10                             # Higher = prioritized for matching capabilities
@@ -115,8 +118,12 @@ extra_body = {}                           # (defaults to llm.local.extra_body)
 
 # [skills]
 # dir = ""                                 # Agent Skills (SKILL.md) install dir; blank = <deploy_dir>/skills
-# Reserved skills configuration keys for Phase 2/3:
-# max_script_workers = 4                   # Process pool limit for Track 1 script tasks
+# max_script_workers = 4                   # Sandboxed commands running at once
+# find_programs = true                     # A command's program the system lacks (nvm, cargo, pipx, Homebrew, /opt) is looked up like your shell would; you are asked before the sandbox can see it
+# program_dirs = []                        # More folders to look in besides your PATH (absolute paths)
+# file_audit = "full"                      # skill audit of files and programs: full | reduced | off. Locked in the Admin app
+# file_audit_by_skill = {}                 # the same per skill name. Locked in the Admin app
+# typed_counts_as_approved = false         # A typed request counts as approval of the access it grants (spoken: never). Locked in the Admin app
 
 [voice.stt]
 active_backend = "local"                  # "local" or "remote"
@@ -278,6 +285,16 @@ CREATE TABLE IF NOT EXISTS reply_raw (
     raw TEXT NOT NULL
 );
 
+-- What an assistant turn did (skill name and arguments, long text cut, at most 10),
+-- so the conversation shown to the model says what was done and not only what was
+-- said; a model shown past replies with "do": [] learns to promise work without
+-- doing it. One row per assistant turn that ran an action (turns saved before this
+-- table existed have none).
+CREATE TABLE IF NOT EXISTS reply_actions (
+    interaction_id INTEGER PRIMARY KEY REFERENCES interactions(id),
+    actions TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -319,7 +336,7 @@ While the `agent_state` table uses a generic key-value schema (which requires ze
 * **STT (`stt.py`):** Coordinates incoming audio. Push-to-talk release (`audio_stream_end`) finalizes transcription immediately; `silence_threshold_ms` acts as a trailing endpointing fallback in toggle mode. Failover redirects remote STT errors to local `faster-whisper`.
 * **Microphone Wire Format:** Ingestion expects 16 kHz mono PCM16LE audio chunks transmitted as raw binary WebSocket messages, paired with JSON `audio_stream_chunk` sequence headers.
 * **TTS (`tts.py`):** Dispatches synthesis requests to `TTSBackend.synthesize(text, out_path, voice_id=..., params=...)`. Voice ID precedence: `agent_state.current_voice_id` $\to$ `config.toml`. Failover redirects remote HTTP errors to local Piper `default.onnx`.
-* **Viseme Extraction (`lipsync.py`):** Invokes the headless `rhubarb` CLI tool (`-f json -r phonetic <wav_path>`) to extract time-stamped phonetic letter sequences (`A`–`H`, `X`) from generated `.wav` audio. Outputs are mapped to Deskmate's canonical 3D mesh morph targets (`viseme_A`–`viseme_X`) via `blender/viseme_shapekeys.py` (pure Python module). Extraction is bypassed completely if `has_face == false`.
+* **Viseme Extraction (`lipsync.py`):** Invokes the headless `rhubarb` CLI tool (`-f json -r phonetic <wav_path>`) to extract time-stamped phonetic letter sequences (`A`–`H`, `X`) from generated `.wav` audio. Outputs are mapped to Deskmate's canonical 3D mesh morph targets (`viseme_A`–`viseme_X`) via `blender/viseme_shapekeys.py` (pure Python module). Extraction is bypassed completely if `has_face == false` for the look that was built (the manifest's current version, not the value its LookSpec asked for).
 * **Cold-Engine Warm-Up (`TTSPool.warm_up`):** A remote engine that sat idle (or was swapped out across a sleep) can blow its request timeout on the first sentence after a long gap, which sends that sentence to Piper (`voice fallback`, ~12 s) and puts the engine on cooldown. On a `User_Away -> User_Active` transition the daemon therefore sends every remote a throwaway one-word request (`"Hi."`, scratch file `<voice_cache_dir>/_warmup.wav`) *concurrently* with the transition work, and the return greeting waits for it before synthesizing. Best effort: a failed warm-up is logged at info level (`TTS remote '<name>' warmed up in X s` / `warm-up failed after X s`) and never starts a cooldown; only the real request decides a remote is down. It runs only when `greet_on_return` is on and a remote is configured.
 * **Latency & Chunking:** Generates `speech` envelopes per sentence boundary for streaming dialogue, delivering `{utterance_id, chunk_seq, final, wav_path, audio_url, delivery, visemes}`.
 * **Prosody & Delivery Mapping:** Deterministically maps traits and mood to delivery gestures (`deadpan` if sarcasm $\ge 70$, `animated` if energy $\ge 70$, `subdued` if energy $\le 30$, `explanatory` for code/lengthy explanations).
@@ -335,7 +352,7 @@ Governed by [DESIGN_AVATAR_EVOLUTION_FLOW.md](DESIGN_AVATAR_EVOLUTION_FLOW.md):
    ```bash
    blender --background --python blender/generator.py -- --spec <spec> --out <out>
    ```
-3. **Subprocess Sandboxing Standard (Accommodation for V2 Skills):** Background script execution utilities standardize on Bubblewrap (`bwrap`) isolation on Linux. If `bwrap` is missing on a host attempting to run sandboxed subprocesses, the execution utility fails fast with `RuntimeError("Bubblewrap ('bwrap') is required for sandboxed skills. Install 'bubblewrap' via your system package manager.")`.
+3. **Subprocess Sandboxing Standard:** Background script execution utilities standardize on Bubblewrap (`bwrap`) isolation on Linux (`brain/skills/sandbox.py` over `brain/process.py`, with shared memory, CPU and process limits from `brain/skills/limits.py`, which needs a systemd user manager; network off unless approved, and then an isolated one (`brain/skills/network.py`, which needs `slirp4netns`) that reaches neither this machine nor, unless separately granted, the local network; skill commands reach it through `brain/skills/runtime.py`; the Blender, thumbnail, TTS and lip-sync subprocesses do not use it). If `bwrap` is missing on a host attempting to run sandboxed subprocesses, the execution utility fails fast with `RuntimeError("Bubblewrap ('bwrap') is required for sandboxed skills. Install 'bubblewrap' via your system package manager.")`.
 4. **Option B Staging & Atomic Reveal:**
    * At start-up the daemon renders a thumbnail for every manifest version that lacks one (`brain/appearance/thumbnails.py`), rebuilding pruned versions from their `look_spec` into scratch; see [ADR_LOOK_HISTORY.md](ADR_LOOK_HISTORY.md).
    * If compiled while `User_Away`, asset is staged in `<deploy_dir>/assets/staged/look-v{N}.glb` with `staged_version` recorded in `agent_state`. Live `manifest.json` is untouched.
@@ -391,9 +408,82 @@ Returns screen-local `Placement(x, y, screen_name, hidden)`:
 
 ---
 
+## Running a skill's commands (`brain/skills/runtime.py`)
+
+`AppState.skill_runtime.run(skill, command, access, task)` is the only way a skill's command is run. The skill must be installed and enabled (a name that is unknown, ambiguous or disabled is refused before anything is asked). The permission broker then decides what it may touch, asking the user as the ADR describes, and the sandbox runs the command with exactly that, under the shared resource limits, with every step in the audit log. The deployment folder and the brain's code are never grantable. `[skills]` settings (`max_script_workers` at start-up, `file_audit` and `file_audit_by_skill` on every run) come from the live configuration. The agent loop's `run` action (`brain/agents/loop.py`) calls it.
+
+**A task's own folders** (`brain/agents/folders.py`). Every command has a fresh sandbox, so a task's commands also see two folders of the task's area in the workspace (`<workspace_dir>/agent_tasks/<task_id>/`): `/tmp/task` (`scratch/`), read and written by the commands, lasting for the task and removed when it ends, emptied if a command leaves more than 200 MB there; and `/tmp/outputs` (`outputs/`), read-only to commands, where the brain saves the whole of an output the helper is shown only the start and end of (up to 2 MB per command), with how to read it in pieces. Neither needs permission: both start empty and hold only what the task's own commands produced. Saved outputs are removed after seven days. Commands cannot write to `outputs/`, so nothing a skill leaves behind can steer where the brain writes. A plan's later tasks do not see an earlier task's folders by themselves: the earlier result names the saved outputs' folder, and reading it is asked about like any folder. A plan step that writes under `/tmp` does not raise the oversight level.
+
+**What is going on now.** With the hand-off available, the companion's prompt says whether a background job is running or waiting, and, when none is, that a request for a job done or promised earlier means starting it again.
+
+**What a failed command could not see** (`brain/skills/unseen.py`). From the audit trace, a failed run reports the files it was refused or told do not exist that *are* on this computer (at most eight; the system folders, the sandbox's own and what the run was given are left out), writes a `run.unseen` record, and returns them with the result. The helper is told which it may ask for with `read`/`write` and which are never shown (keys and settings: enter the value in the skill's settings instead). If the task then fails, its error names them ("A command could not see ..."), so the user is told too. Nothing is traced, and so nothing reported, when `file_audit = "off"`.
+
+**Vetting a flagged skill.** A flagged skill is asked about every time. `python -m brain.skills.manage vet <skill>` (or `POST /api/skills/vet` with `confirm_text`) records that the user reviewed it, after they type its name, so that its access questions also offer "Always allow". The mark is stored like an answer and is tied to the skill's files: any change, an update included, lapses it. `unvet` removes it and every "always allow" answer saved for the skill (changed 2026-12-04: they had stayed in force). It does not change what the sandbox refuses, and not the "Allow this step of the task?" questions, which come from the plan's oversight; those have their own "Always allow" for a program, for every skill, offered only for a step with no network and no change outside the task's folder (`manage forget-program <program>` takes it back). No model or voice request can set it.
+
+**What helps a helper finish.** A command may ask for `local_network` (a separate question) and is told when a skill's saved address is on the user's network; `/tmp` paths are never asked for; a plan may end with a "done" step and may name a skill it has yet to search for; and a helper's search that matches nothing lists the few installed skills (the status page search does not).
+
+**Programs outside the system's folders** (`brain/skills/programs.py`). The sandbox shows `/usr` and searches `/usr/bin:/bin`, so a program installed for one user (nvm, cargo, pipx, `~/.local`, `/opt`, Homebrew) and the interpreter its first line names (`#!/usr/bin/env node`) are invisible to it. For the first word of a command that the system lacks, `ProgramFinder` looks it up on the PATH the user's own login shell reports (read once, kept ten minutes) plus the daemon's PATH, the usual install folders and `[skills] program_dirs`. It works out the least that must be shown: the program's own file, its package (the folder below `node_modules` or `site-packages`), or its virtual environment; the links to recreate so the command is found by name; and the folders to add to the sandbox's search path, after the system's own so that nothing can stand in for a system command. Each folder or file is a `program` permission the user answers like any other ("always allow" is tied to the skill's files; a flagged skill asks every time), shown read-only at its own path. A skill or a model can only name a program; where it is, and what is refused (the system trees, the deployment, the code, `.ssh`, `.gnupg`, `.config` and other places for keys), is decided by the daemon (`sandbox.check_grant(..., program=True)`; a hidden install folder such as `~/.nvm` is allowed for a program, never for an ordinary grant). A program whose own folder holds more than that (libraries beside it) fails in the sandbox with the system's message rather than being given its whole install. `find_programs = false` runs only what the system has. Programs found in `/usr/local/bin` and the like need only the search path and no question.
+
+### Agent tasks
+
+`[agents]` (`enabled = true`, `backend = "auto"`, `max_turns = 25`, `max_tokens = 200000` estimated for the whole task, `reply_tokens = 3000` for one reply, `timeout_s = 300` (not counting time waiting for the user's answer), `request_timeout_s = 180` (one model request of a task, instead of the provider's `timeout_s`), `max_running = 2`, `max_queued = 16` waiting tasks kept as database rows, `notify_over_s = 60`, and the plan limits `plan_max_tasks`, `plan_max_turns`, `plan_max_tokens`, `plan_max_chain_s`, `plan_timeout_s`) sets what the companion's `start_task` action may start and each task's budgets. The agent loop, the plan clearing, the manager, the slot lending (`[llm.local] lend_companion_slot`) and Dedicated Task Mode are described in [ADR_SKILLS_AND_AGENT_ORCHESTRATION.md](ADR_SKILLS_AND_AGENT_ORCHESTRATION.md), "Agents, as built". Code: `brain/agents/` (`store.py`, `plan.py`, `loop.py`, `manager.py`, `request.py`, `stop.py`), `brain/capacity.py`.
+
+## Skill audit log (`brain/skills/audit.py`)
+
+`<deploy_dir>/logs/skill_audit/YYYY-MM-DD.jsonl` (the date in UTC): one JSON object per line, only appended to, directory mode `0700`, files `0600`, never granted to a sandbox. Nothing deletes old files. A monitoring process follows these files; it should tolerate event types and fields it does not know, and move to the next file when the date changes. Every record has `v` (format version, `1`), `ts` (Unix time), `event` and `run` (an id shared by all records of one run; `null` for records outside a run).
+
+| `event` | Other fields |
+|---|---|
+| `run.start` | `skill`, `skill_dir`, `command`, `read_paths`, `write_paths`, `network`, `local_network`, `env_names` (never values), `timeout_s`, `file_audit` (`full`, `reduced`, `off`) |
+| `run.paused`, `run.resumed` | (at the memory cap) |
+| `memory.excess_requested` / `memory.excess_answered` | `used_bytes`, `cap_bytes`, `new_cap_bytes` / `allowed` |
+| `run.stopped` | `reason` |
+| `run.end` | `returncode`, `timed_out`, `stopped`, `duration_s`, `stdout_chars`, `stderr_chars`, `stdout_truncated`, `stderr_truncated` |
+| `run.failed` | `error`, `detail` (refused grant, missing sandbox, setup failure, cancellation) |
+| `net.blocked` | `destinations` refused to this run, `local_network` |
+| `net.flow.open` | `proto`, `dest`, `port`, `source_port`, `via`: `out`, `blocked` (dropped) or `sandbox` (the run's own loopback, never this machine's) |
+| `net.flow.identified` | `dest`, `port`, `source_port`, `via`, `protocol` (`tls`, `http`, `ssh`, `unknown`); `name` (TLS server name or HTTP `Host`), `method`, `banner` or `first_bytes` |
+| `net.http.request` | each request on an unencrypted HTTP connection: `dest`, `port`, `source_port`, `via`, `method`, `path` (as sent, **query included**; the site's name is in the flow's `net.flow.identified`), `truncated` if over 4096 bytes. Repeats are all recorded |
+| `net.http.limit` | `limit`: more requests than this in one run are counted, not recorded |
+| `net.dns.query` | `name`, `type`, `dest`; each name and type once per run |
+| `net.flow.progress`, `net.flow.close` | the flow's `proto`, `dest`, `port`, `source_port`, `via`, `bytes_out`, `bytes_in`, `packets_out`, `packets_in`, `seconds`; progress every 15 s for active flows |
+| `net.flow.limit` | `limit`: more flows than this are counted, not recorded |
+| `net.watch.summary` | `flows`, `flows_not_recorded`, `requests_not_recorded`, `packets`, `packets_dropped` (dropped by the kernel before being read) |
+| `net.watch_incomplete` | the watcher did not finish; the run's last traffic may be missing |
+| `file.open` | `path` (where it led), `mode` (`read`, `write`, `readwrite`, `list`, `path`), `asked` if the name used differs, `create`, `truncate`, `error` (such as `ENOENT`, `EROFS`, `EACCES`) |
+| `file.lookup` | a file looked at without being opened (its details, whether it exists or may be used, where a link points): `path`, `error` |
+| `file.change` | `op` (`delete`, `rmdir`, `mkdir`, `mknod`, `rename`, `link`, `symlink`, `truncate`, `chmod`, `chown`, `setxattr`, `removexattr`, `touch`), `path`, `to` (rename and links: the new name, or what a symlink points at), `error` |
+| `proc.exec` | each program started: `program`, `args` (**may hold secrets**), `args_truncated`, `error`. The first is the run's command |
+| `unix.connect`, `unix.bind` | a local socket used or made: `path` (`@name` for an abstract one), `error` |
+| `trace.limit` | `reading`: more than 20,000 distinct reads and lookups, or 20,000 other records, in one run; the rest are counted |
+| `trace.summary` | `level`, `recorded`, `repeats`, `skipped` (left out by `reduced`), `not_recorded`, `unparsed_lines` |
+| `trace.incomplete` | `reason`: the command was never seen to start |
+| `permission.asked`, `permission.answered` | `request`, `skill`; asked: `kind`, `title`, `lines`, `choices`; answered: `decision`, `how` |
+| `permission.used_task_grant`, `permission.used_stored`, `permission.granted_by_companion`, `permission.granted_in_advance`, `permission.stored` | `items` as `[what, target]` pairs; `skill` (not for `granted_in_advance`, which has `how`: `typed` or `confirmed`) |
+| `permission.outdated` | `skill`: it changed, so earlier "always allow" answers do not count |
+| `permission.refused`, `permission.revoked` | `skill`, `reason` / `removed`, `by` |
+| `skill.state`, `skill.state_refused` | `skill`, `by`, and `enabled`/`pinned`/`alias` or `reason` |
+
+**Files and programs** (`brain/skills/trace.py`): traced from outside the sandbox from the moment the skill's command starts. Each distinct access is recorded once per run, at its first occurrence, and later ones are only counted, so the order of repeated operations is not preserved. `path` is as the skill sees it. A record with `cwd_assumed` was given a relative name and completed with the directory that process was last seen in; `relative` means no directory was known. To stop the record being sidestepped, every sandbox refuses `io_uring`, seccomp listeners and untraced children (`brain/skills/seccomp.py`), at every level.
+
+**How much is kept:** `[skills] file_audit` is the level for every run, and `file_audit_by_skill` overrides it by the name of the skill's directory, for skills that have earned trust. Both are read-only in the Admin app.
+
+| Level | Files and programs |
+|---|---|
+| `full` (default) | everything above |
+| `reduced` | all changes, programs, local sockets and opens, except successful or not-found reads under the system directories; lookups only when they failed, and not the system's not-found ones |
+| `off` | nothing (no `file.*`, `proc.*`, `unix.*` or `trace.*` records) |
+
+Runs, grants, memory events and all network records are written at every level.
+
+Not recorded: file contents, what was written to a file, environment variables, what was sent or received over the network apart from names and HTTP request addresses, anything inside encrypted connections (including their addresses), HTTP headers other than `Host`, program output, DNS answers, and work done through files already open. `protocol` is judged from the first bytes only, so it says what a connection started as, not everything carried inside it. A TLS name is the client's claim. HTTP addresses and program arguments can carry passwords and tokens: treat the log as secret. Worth watching: `via` of `blocked` or `sandbox`, a `protocol` that does not suit its `port`, `unknown` protocols, UDP other than port 53, unusual DNS names or `TXT` queries, data in HTTP query parameters, large `bytes_out`, writes or lookups outside the granted paths, `EACCES`/`EROFS` errors, programs a skill has no reason to start, any `*.limit`, dropped packets or unparsed lines, and a `run.start` with no `run.end` or `run.failed`.
+
+---
+
 ## IPC Server & Security (`brain/ipc/server.py`)
 
 ### 1. Connection Handshake & Security
+* **Access token (`brain/auth.py`):** every HTTP request and WebSocket connection must send `Authorization: Bearer <token>`; without it HTTP answers `401` and the socket is closed with `1008` before it is accepted. The one exception is `GET /health`, which without the token answers only `{"status": "ok"}`. The token is one random value in a file with mode `0600`, made by whichever service starts first: `$DESKMATE_AUTH_TOKEN_FILE`, else `[server] auth_token_file`, else `~/.config/deskmate/auth_token`. The overlay (which knows only the variable and the default) and the Admin app read it themselves; `python -m brain.auth` shows it. A changed file takes effect without a restart, within about 2 s: browsers must sign in again, open sockets are closed with `4401` (the overlay reconnects with the new token) and event streams end. Write a new token of at least 32 characters into the file, or delete it to have one made; as with `config.toml`, an unusable change is logged and the previous token stays in force. It keeps out web pages, other users and sandboxed skills, not an unsandboxed program running as the same user.
 * **Origin & Host Protection:** Verifies HTTP `Origin` header (must match `allowed_origins`; native clients omitting `Origin` are accepted). Validates `Host` header against `127.0.0.1:8765` and `localhost:8765` to block DNS-rebinding.
 * **Client Handshake:**
   * Client sends `hello`:
@@ -456,10 +546,13 @@ Returns screen-local `Placement(x, y, screen_name, hidden)`:
 {"type": "play_gesture", "timestamp": 1718000000.0, "payload": {"clip": "greet", "loop": false, "intensity": 0.5}}
 {"type": "config_update", "timestamp": 1718000000.0, "payload": {"presence": {}, "shortcuts": {}}}
 
-// Reserved V2+ Sub-Agent Task & Permission Events (Daemon -> Client):
+// Agent Task & Permission Events (Daemon -> Client):
 {"type": "agent_task_progress", "timestamp": 1718000000.0, "payload": {"task_id": "t_1", "plan_id": "p_1", "description": "Scanning repository", "percent": 45}}
 {"type": "agent_task_complete", "timestamp": 1718000000.0, "payload": {"task_id": "t_1", "plan_id": "p_1", "status": "completed", "result_summary": "Done"}}
-{"type": "agent_permission_request", "timestamp": 1718000000.0, "payload": {"task_id": "t_1", "skill_id": "terminal", "tool_name": "bash", "command_preview": "git clean -fd", "risk_level": "critical"}}
+
+// Permission questions (brain/skills/approval.py), sent to overlay clients only, and again to one that (re)connects:
+{"type": "agent_permission_request", "timestamp": 1718000000.0, "payload": {"request_id": "random", "kind": "access" | "task" | "memory" | "test", "skill_id": "local/pdf-tools", "title": "Allow the skill local/pdf-tools to:", "lines": ["Use the internet (any site)"], "choices": ["allow_once", "always_allow", "deny"]}}
+{"type": "agent_permission_resolved", "timestamp": 1718000000.0, "payload": {"request_id": "random", "decision": "deny", "how": "clicked" | "typed" | "cancelled" | "shutdown"}}
 
 // Client -> Daemon
 {"type": "user_text_input", "timestamp": 1718000000.0, "payload": {"text": "Hello", "client_id": "desktop_primary"}}
@@ -468,8 +561,10 @@ Returns screen-local `Placement(x, y, screen_name, hidden)`:
 {"type": "audio_stream_end", "timestamp": 1718000000.0, "payload": {"stream_id": "s_1"}}
 {"type": "interaction_state", "timestamp": 1718000000.0, "payload": {"state": "active" | "idle", "client_id": "desktop_primary"}}
 
-// Reserved V2+ Sub-Agent Permission Response (Client -> Daemon):
-{"type": "agent_permission_response", "timestamp": 1718000000.0, "payload": {"task_id": "t_1", "decision": "allow_once" | "always_allow" | "deny"}}
+// The user's click, accepted from an overlay client only, for an open question and a choice it offered. (A typed answer
+// arrives as `user_text_input` from an overlay and is not treated as chat.) A client's chat turns run one at a time beside
+// its message loop, so an answer is handled while a turn is in progress.
+{"type": "agent_permission_response", "timestamp": 1718000000.0, "payload": {"request_id": "random", "decision": "allow_once" | "always_allow" | "deny"}}
 ```
 
 ### 3. Administrative REST Surface (`brain/main.py`)
@@ -482,6 +577,7 @@ The primary administrative endpoints and concrete wire payloads include:
 
 #### `GET /health`
 * **Status:** `200 OK`
+* **Without the access token** the body is only `{"status": "ok"}`.
 * **Response Body:**
   ```json
   {
@@ -585,12 +681,36 @@ Steps back exactly one version (the tool's no-version form). Restoring a numbere
 * `GET /assets/{filename}` $\to$ Streams runtime `.glb` models from `data/current/` (`model/gltf-binary`).
 * `WS /ws/overlay` $\to$ Presentation WebSocket hub.
 
+#### Skill Permissions (token required, like every route):
+* `GET /api/skills/permissions` $\to$ `{"permissions": [{"skill_id", "tool_name", "target", "description", "created_at", "in_force"}]}`, the "always allow" answers; `in_force` is false once the skill changed or is gone.
+* `GET /api/skills/settings?skill=<id>` $\to$ `{skill, needs: [{name, secret, required, origin, set, value}]}` (the variables an installed skill reads: declared in its frontmatter (`metadata: deskmate.env: "NAME, OTHER?"`, or OpenClaw's `requires.env` / `primaryEnv`), found in its files, or found in the repository README when it was installed; plus any added by hand; `value` is returned only for a non-secret) and `POST /api/skills/settings` `{skill, name, value}` (`value: null` clears; names that change how programs start or connect, such as `PATH`, `LD_*`, `*_PROXY`, `PYTHON*`, are refused; audited as `skill.setting` by name, never by value). The values are kept in `<deploy_dir>/skill_env.json` (mode 0600, inside the folder no sandbox can be granted), not in `config.toml`, and `SkillRuntime.run` adds exactly the values set for the running skill to its otherwise minimal sandbox environment. `POST /api/skills/updates/check` $\to$ `{skills: [{id, name, source, origin, installed, latest, status: update|current|gone|unchecked|error, reason}]}` (for each skill the importer installed: a ClawHub skill is compared by version; a git skill by `git ls-remote` of its repository and, only if the repository moved, a shallow clone to compare the skill's own files; installs nothing); `POST /api/skills/updates/preview` `{skills: [id]}` $\to$ a preview with `kind: "update"` whose rows carry `update: {installed_commit, installed_tier, files: {added, removed, changed}, changed, widened, keeps_scripts}` (install it with `POST /api/skills/import`: the installed copy is replaced, its `scripts/` folder only if it had been installed, its enabled/pinned state is kept, and a skill that now asks for more tools or is newly flagged is switched off, `changed_by` `update`, and the result says so); `GET /api/skills/hub/search?hub=clawhub&q=&cursor=&safe=true` $\to$ `{hits: [{ref: "owner/slug", name, owner, summary, downloads, stars, categories, suspicious, importable, why_not, url}], next_cursor}` (ClawHub's public search, or its most downloaded skills for an empty `q`; downloads nothing); `POST /api/skills/import/preview` `{url}` or `{hub: "clawhub", refs: ["owner/slug", ...]}` (at most 20 refs: each is downloaded as a ZIP from the fixed host `clawhub.ai`, unpacked defensively, and described like a clone; the answer adds `not_fetched: [{ref, reason}]`; the skills install under `clawhub/` with provenance `clawhub:<version>`) $\to$ `{preview_id, origin, commit, source, skills: [{id, name, description, category, license, status: ok|review|installed|refused, reason, has_scripts, findings, dangerous_tools, tier}], expires_in_s}` (an https address only; clones shallowly into a temporary folder kept 15 minutes, at most 3, installs nothing); `POST /api/skills/import` `{preview_id, skills: [{id, with_scripts, accept_findings, force}]}` $\to$ `{results: [{id, name, status: installed|skipped|refused, skill, tier, scripts_installed, messages}]}` (installs the chosen ones one after another with the importer's checks; they arrive disabled; 400 with a reason when the list has expired); `GET /api/skills/import/{preview_id}/detail?skill=<id>` $\to$ the row's fields plus `path`, `compatibility`, `allowed_tools`, `metadata`, `files` (`{path, size}`, at most 300) and `documents` (`{title, text, truncated}`: the skill's instructions, README/INSTALL/SETUP files in it and the repository's README, each cut to 60,000 characters; text only, never run; 400 when the list has expired); `DELETE /api/skills/import/{preview_id}` discards a list; both writes are audited.
+* `GET /api/skills/search?q=<request>&category=<optional>` $\to$ `{"stubs": [{"id", "stub"}], "dropped", "tokens_used", "budget", "decision": {"kind": "none"|"selected"|"choose", "skill_id", "how"}}`: what the skill search finds among the enabled skills (brain/skills/selection.py). Asks no model; the routing model is used only by the agent runtime. A blank query is 400.
+* `DELETE /api/skills/{skill_id}/permissions[?tool=&target=]` $\to$ `{"skill", "removed"}`; forgets one skill's, or only the one named.
+* `DELETE /api/skills/permissions` $\to$ forgets every skill's.
+* In chat, an instruction to take permissions back ("forget my permissions for pdf-tools") is carried out by the daemon and answered without a model call (`brain/skills/permission_chat.py`).
+* `POST /api/skills/permissions/test` $\to$ shows a sample question on the overlay and returns `{"decision", "how"}` once answered (also `python -m brain.skills.manage ask-test`). Grants and stores nothing. No route answers a question.
+
+#### Agent Tasks and Plans:
+Tasks are started by talking to the companion (the `start_task` action), not over HTTP. A running or waiting task, or a whole plan, can be **cancelled** in these ways:
+
+| From | How | What stops |
+| --- | --- | --- |
+| Conversation | Ask the companion to stop (the `cancel_task` action) | The task or plan named, else everything |
+| Conversation, while the companion is handed over to a task | A message that is only a request to stop | That task |
+| Overlay tray menu | "Stop the task", or "Stop all tasks" when there is more than one job; shown from the moment a task starts until no job is running or waiting (`task_cancel` event) | Everything |
+| Admin app, Skills page | **Stop** on a task, **Stop plan** on a plan | That task or plan |
+| API | `POST /api/tasks/{task_id}/cancel`, `POST /api/plans/{plan_id}/cancel` | That task or plan |
+
+Cancelling cuts off the model request, stops the task's sandboxed commands and frees its slot; a task still waiting never starts. Cancelling the task that proposed a plan cancels the whole plan.
+
+* `GET /api/tasks` $\to$ `{"enabled", "running", "tasks": [{task_id, status, goal, skills, provider, turns, tokens, created_at, updated_at, summary, error, oversight, priority}], "capacity": {...}}`; `GET /api/tasks/{task_id}` $\to$ the same fields plus `"log"` (steps: action, input, output; bounded); `POST /api/tasks/{task_id}/cancel` $\to$ `{"task_id", "cancelled": true}` or 404 if it is not running.
+* `GET /api/plans` $\to$ `{"plans": [...]}` and `GET /api/plans/{plan_id}` $\to$ a plan: `{plan_id, status, goal_description, total_tasks, completed_tasks, percent, planner_task, oversight, tasks: [<the task fields above, with depends_on and track>]}`; `POST /api/plans/{plan_id}/cancel` stops the whole plan (404 if it is not running). For a plan, `agent_task_progress` is also sent for its planner's task with `"scope": "plan"` and `percent` = finished tasks over total; the overlay shows that percent in its tray tooltip and menu.
+* `GET /api/status` carries `tasks` and `capacity`. Task events to the overlay: `agent_task_progress` `{task_id, plan_id, description, percent, step, elapsed_s, jobs}` (also sent as a task starts, with an empty description) and `agent_task_complete` `{task_id, plan_id, status, summary, error, jobs}`, where `jobs` is the jobs running or waiting, a plan counting as one. A waiting task that is stopped sends its `agent_task_complete` too, an overlay that connects while there are jobs is sent a progress report, and the overlay forgets its jobs when it loses the daemon; while a task runs the overlay also gets `status_update` `{"status": "thinking"}` (and `"idle"` after), which it already shows as its thinking pose. See [ADR_SKILLS_AND_AGENT_ORCHESTRATION.md](ADR_SKILLS_AND_AGENT_ORCHESTRATION.md), "Agents, as built".
+
 #### Reserved V2 Administrative Endpoints:
 * `GET /voice/catalog` $\to$ Returns the active in-memory voice catalog parsed from `config.toml`.
 * `POST /voice/pin` $\to$ Body `{"pinned": bool}`; freezes/unfreezes autonomous voice evolution in `agent_state`.
 * `POST /voice/revert` $\to$ Restores previous active voice from `agent_state.previous_voice_id`.
-* `DELETE /skills/{skill_id}/permissions` $\to$ Clears persistent SQLite pre-approved tool execution permissions.
-* `POST /tasks/{task_id}/cancel` $\to$ Cancels an active sub-agent task or plan DAG and terminates child processes.
 
 ---
 
@@ -609,4 +729,12 @@ Automated unit and integration test runs must execute with zero external network
 * **`test_voice.py`:** Asserts per-call overrides on `synthesize()`, STT/TTS failovers, and viseme timing calculations.
 * **`test_appearance.py`:** Asserts LookSpec validation, 160s timeout handling, Option B staged holding, atomic manifest commits, and Bubblewrap missing-binary detection.
 * **`test_presence.py`:** Asserts corner placement logic, multi-monitor migration, and D-Bus logind/screensaver telemetry parsing.
-* **`test_ipc.py`:** Tests Origin/Host validation, client handshake (`hello` $\to$ `welcome`), duplicate `client_id` closure (`4409`), dual-delivery payload generation, and unhandled-event graceful passthrough for reserved agent task/permission envelopes (`plan_id` verification).
+* **`test_ipc.py`:** Tests Origin/Host validation, client handshake (`hello` $\to$ `welcome`), duplicate `client_id` closure (`4409`), dual-delivery payload generation, and who may answer a permission question.
+
+## Window reading
+
+See [ADR_ACTIVE_WINDOW_READING.md](ADR_ACTIVE_WINDOW_READING.md). Summary of the contracts it would add:
+
+* **Action:** `look_at_window` (reply `do` list, optional `what`), asking the user first, naming the window and what will be read. It returns text or a picture of the **one active window** (never the screen), with the route used (`file`, `application`, `accessibility`, `vision`, `ocr`), as data, not instructions.
+* **Presence bridge:** `UpdateState` also carries `app_id`, `title`, `pid` and `internal_id` for the active window (memory only, never in events, `GET /api/status`, logs or the database); a new `ActiveWindowBefore` method returns the window active before the overlay's.
+* **Configuration (proposed keys):** `[window_reading]` with `enabled`, `allow_cloud` (default false), `max_chars`, `min_text_chars`, `confirm_each_time`, `ocr`, `ocr_command`, and an optional per-application-kind reader `order`; `[llm.local]` gains `capabilities`, and the tag `"vision"` on any `[llm.local]` or `[llm.cloud.*]` entry says its model accepts images. OCR is used only when no eligible model can see.

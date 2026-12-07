@@ -242,6 +242,59 @@ def validate_against_catalogs(look_spec: LookSpec, deploy_dir: Path) -> None:
             )
 
 
+def fit_to_body(
+    look_spec: LookSpec, base_template: str, deploy_dir: Path
+) -> tuple[LookSpec, list[str]]:
+    """`look_spec` on another body: (the look, what had to be taken off it). Whatever
+    validate_against_catalogs would refuse there is removed. `has_face` becomes an installed
+    body's own; a built-in body that has a face gets it, and one that does not keeps what
+    the look asked for. Colors, material, seed and proportions are kept."""
+    from brain.appearance.models import (
+        _model_file,
+        body_profile,
+        effective_wardrobe_catalog,
+        model_has_face,
+    )
+
+    catalogs = deploy_dir / "assets" / "catalogs"
+    effective = effective_wardrobe_catalog(deploy_dir, base_template)
+    wardrobe_catalog = load_wardrobe_catalog(catalogs)
+    removed: list[str] = []
+    wardrobe: dict[str, str] = {}
+    for field, key in (("outfit", "outfits"), ("footwear", "footwear")):
+        value = getattr(look_spec.wardrobe, field)
+        if value not in effective[key] and value not in wardrobe_catalog[key]:
+            removed.append(value.replace("_", " "))
+            value = "none"
+        wardrobe[field] = value
+    accessories: dict[str, str | None] = {}
+    for socket, item in look_spec.accessories.items():
+        if item is not None and item not in effective["accessories"].get(
+            socket, []
+        ):
+            removed.append(item.replace("_", " "))
+            item = None
+        accessories[socket] = item
+    model = _model_file(deploy_dir, base_template)
+    templates = load_templates_catalog(catalogs)["templates"]
+    if model is None:
+        has_face = look_spec.has_face or bool(
+            templates.get(base_template, {}).get("has_face", False)
+        )
+    else:
+        profile = body_profile(deploy_dir, base_template, templates)
+        has_face = model_has_face(model, profile.capabilities)
+    fitted = look_spec.model_copy(
+        update={
+            "base_template": base_template,
+            "has_face": has_face,
+            "wardrobe": WardrobeSpec.model_validate(wardrobe),
+            "accessories": AccessoriesSpec.model_validate(accessories),
+        }
+    )
+    return fitted, removed
+
+
 def _deep_merge(base: dict, delta: dict) -> dict:
     result = dict(base)
     for key, value in delta.items():

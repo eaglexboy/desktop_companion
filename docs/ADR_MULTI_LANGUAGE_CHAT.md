@@ -63,6 +63,8 @@ The result is attached to the turn, stored with the chat record (a nullable `lan
 
 **Detection is context-driven, not per-message.** In `auto` mode the language is the one with the highest running score over a short window of recent user messages (recency-weighted), not the verdict on the latest message alone. Each message contributes its detected language weighted by detector confidence and by length, so a long, clear message moves the score a lot and a one-word message ("ok", "si") barely moves it. The current language is kept until another language's score clearly overtakes it, so a short or ambiguous message continues the established pattern. A single message that is itself clearly in another language (detector confidence of at least 0.7, which already falls for short text) switches at once: a four-word Spanish sentence is not ambiguous because the last two messages were English. A fresh conversation starts from the previous session's language, then the default. Window size and overtake margin are configuration, tuned on real chat history.
 
+**What is not counted, and what is switched to** (2026-12-04). Web addresses, mail addresses and file names are ignored by the built-in identifier (the "com" of a `.com` address is a Portuguese word). When languages in use are configured, detection switches only among those and the default, for typed and spoken input alike; with none configured any detected language is taken. A pin (`set_language`) is not limited by the list.
+
 **Language-identification contract.** The detector is an offline component with one operation: `identify(text) -> [(language, confidence)]`, fast enough to run on every message (milliseconds) and free of network calls. Which library or model satisfies it is an implementation choice.
 
 ### 2.3 Speech recognition
@@ -122,7 +124,7 @@ A local fallback engine that is one voice per language (voice models tied to a l
 
 #### 2.5.6 Vocal cues
 
-Vocal cues in replies (a sigh, a laugh) are rewritten to a sound the engine can make. The rewriting table becomes keyed by language with the English table as the fallback. A language without a table drops the cue rather than speaking an English word inside foreign speech.
+Vocal cues in replies (a sigh, a laugh) are rewritten to a sound the engine can make. The rewriting table is keyed by language and kept in that language's file (2.11). A language without a table drops the cue, including an English cue word, rather than speaking an English sound inside foreign speech.
 
 #### 2.5.7 Lip-sync
 
@@ -166,10 +168,13 @@ A scalar `language.code_switching` (0-100, profile field with a global default) 
 
 ### 2.8 Canned lines and presentation
 
-* The companion's own canned lines (greetings, status messages, errors shown to the user) move from literals to a message catalogue keyed by id, with English as source of truth and fallback. Missing keys fall back to English and are logged once. Adding a language is adding one catalogue.
-* **Reference languages.** English and Spanish are the first two shipped: catalogues, vocal-cue tables and an end-to-end tested path for both, so the mechanism is proven. Further languages are contributions of one catalogue each plus whatever engines they need.
-* Overlay and status-page chrome (labels, tab names) is out of scope. Chat itself is the goal; chrome can adopt the same catalogue later.
-* **Text direction follows the reply's language.** A reply in a right-to-left language (Arabic, Hebrew, Persian, Urdu) renders right-to-left in the bubble and transcript, with alignment, tail position and flow mirrored for that bubble; left-to-right replies are unchanged. Direction is decided per bubble from the reply's language (the dominant language for mixed replies), and the toolkit's bidirectional support handles embedded opposite-direction words. The language travels with the reply event, so clients need no detection of their own. Clients need a font with fallback coverage for each supported script.
+* The companion's own canned lines (greetings, status messages, errors shown to the user) move from literals to a message catalogue keyed by id, with English as source of truth and fallback. Missing keys fall back to English and are logged once. The catalogue for a language is part of its language file (2.11). This includes what the companion says about its own look and the text of the status pill that shows a look being built, which follow the language of the conversation.
+* Text only the model reads (memory notes the brain writes about its own actions, design prompts, tool schemas) stays in English (2.4).
+* **Reference languages.** English and Spanish are the first two shipped: catalogues, vocal-cue tables and an end-to-end tested path for both, so the mechanism is proven. Further languages are contributions of one language file each (2.11) plus whatever engines they need.
+* **The companion's own screen** (2026-12-04): permission questions with their buttons, the input bar and the tray menu use the same catalogue. They are written in the **pinned language, else the home language**, not the turn language: what is on screen should not change each time detection does. A question is composed in one language when it is asked and keeps it, with its buttons and text direction, until it is answered. The brain composes and the overlay displays, so the overlay holds no translations and a new language needs no rebuild.
+* What the model reads about a permission (a refusal, an oversight reason) stays English, and only what is shown is translated. The audit log records the words that were shown.
+* Status-page chrome (labels, tab names) is out of scope and can adopt the same catalogue later. KDE shortcut names are registered with the desktop and stay English.
+* **Text direction follows the reply's language.** A reply in a right-to-left language (Arabic, Hebrew, Persian, Urdu) renders right-to-left in the bubble and transcript, with alignment, tail position and flow mirrored for that bubble; left-to-right replies are unchanged. Direction is decided per bubble from the reply's language (the dominant language for mixed replies), and the toolkit's bidirectional support handles embedded opposite-direction words. The language travels with the reply event, with whether it reads right-to-left, which the brain takes from the language files (2.11); clients need no detection and no list of their own. Clients need a font with fallback coverage for each supported script.
 
 ### 2.9 Interface
 
@@ -183,16 +188,51 @@ A scalar `language.code_switching` (0-100, profile field with a global default) 
 
 With no configuration change behaviour is English as today, with deliberate exceptions: the shipped recognizer default becomes multilingual, the prompt gains a "reply in the turn language" instruction, and the chat record gains a nullable field. Engine entries without capability declarations are read as English-only, one-language-per-instance, no foreign text. Existing state needs only the additive field; old rows read as the default language.
 
+### 2.11 Language files
+
+**Everything the companion knows about a particular language is data, in one file per language** (2026-12-04): `brain/locales/<tag>.toml`, named by its tag (2.1). Adding or extending a language needs no code change; the brain reads the files when it starts. Before this, the catalogue and the word lists and patterns that read the user's messages were written into the modules that used them, mostly in English and Spanish, so a new language meant editing code in many places.
+
+A file holds the language's name in English and in itself, its three-letter codes, whether it is written right to left, how to recognise it, its canned lines, its vocal cues, and the words and patterns the brain matches without asking the model: yes, no and permission answers, stopping a task, asking to change language, permission given in advance and taken back, asking for a transcript, and requests about the companion's look. `brain/locales/README.md` describes the sections. Every section is optional, and a regional file (`es-mx`) holds only what differs from its primary language.
+
+The two directions are read differently:
+
+* **What the companion says** (canned lines, vocal cues) comes from the file of the turn language, falling back from a regional tag to its primary language and, for canned lines, to English.
+* **What the user says** is matched against every file at once, whatever the turn language. People answer "sí" in an English conversation and "ok" in a Spanish one, and a question that is waiting should not depend on the detector.
+
+Matching every language at once has rules of its own:
+
+* A phrase listed as yes in one language and no in another counts as **no**. Nothing is allowed or opened on an ambiguous word.
+* An entry applies while another language is being spoken, so a file avoids words that mean something else elsewhere.
+* The permission sections decide what counts as approval given in advance. A contributed language file is reviewed like code, errs towards matching too little, and always lists the language's negations. What it matches is still confirmed with the user ([ADR_SKILLS_AND_AGENT_ORCHESTRATION.md](ADR_SKILLS_AND_AGENT_ORCHESTRATION.md)).
+* A line that tells the user what to say needs the matching words in the same file. The Spanish look replies name a phrase that unlocks the look, so Spanish lists phrases that do, chosen so that their negations are worded differently.
+
+Tests check the files: no unknown section or key (which would otherwise be ignored silently), no answer that means both yes and no, translations that use the English keys and placeholders, and a complete catalogue for each primary language that has one.
+
+**What a file cannot express.** The matchers assume words separated by spaces and Latin punctuation, so a language such as Japanese or Chinese needs code as well. Stop phrases are read as opener, verb, object, so a language that puts the verb last lists whole phrases. The rules that inflect a stage direction ("smile" to "smiling") are English; other languages list the finished forms.
+
+### 2.12 Grammatical gender
+
+Many languages mark the gender of the speaker or the listener in ordinary sentences, so a companion that has none specified guesses, and guesses differently from one reply to the next. Two values are kept, each `feminine`, `masculine` or `neutral` (2026-12-04):
+
+* **The companion's.** A global setting (`[language.profile] gender`, on the Language page), neutral by default; a personality may set its own under `language.gender`, and what it leaves empty follows the global one. It is not inferred from the look or the voice, which say nothing useful for many bodies.
+* **The user's.** Neutral until the user says, then kept in the per-user state and used by every personality. It is taken only from the user's own words: a plain statement ("I'm a woman", "soy hombre", "my pronouns are they/them") is read by fixed rules before the reply is written, so that reply already uses it. Questions, quoted words and negations say nothing. The `set_user_gender` action covers other phrasings and is refused unless the message is about gender or pronouns; it is never inferred from a name.
+
+Both are used only where the language marks gender (`grammatical_gender` in its file):
+
+* **Replies.** The prompt gains one line for each, written in English. Neutral means wording sentences so that no gendered form is needed, not inventing new forms.
+* **Canned lines.** The neutral line is the one in `[messages]`; `[gendered_lines]` holds variants by the companion's gender or the user's, not both. Neutral lines are worded around gender.
+
 ## 3. Consequences
 
 * A user can speak or type in a supported language and get a spoken reply in it, without editing configuration, provided the install has a speech engine for that language. Where it does not, they still get text and an honest explanation.
 * The set of speakable languages is explicit and visible, instead of discovered by hearing a mangled sentence.
-* Because capability is declared per engine, the same design works for installs with one language, several, or many, and for engines that run one instance per language, select per request, or infer from text. Adding a language is configuration, plus an engine entry when no existing one covers it.
+* Because capability is declared per engine, the same design works for installs with one language, several, or many, and for engines that run one instance per language, select per request, or infer from text. Adding a language is a language file (2.11) and configuration, plus an engine entry when no existing one covers it.
 * A character's accent is a profile property: the same sentence sounds native for one personality and accented for another. The default personality stays fully fluent.
 * `foreign_text` is a human judgement made by listening, not something the system can verify. A wrong declaration produces bad speech; the declaration is documented as such.
 * Automatic detection adds a small per-message cost for typed input and can misfire on very short text. The context window and the pin are the mitigations, and `set_language` is the escape hatch.
 * Voice timbre across languages is engine-dependent. Cloning engines keep it reasonably; seed and preset voices may not.
 * Mixed-language replies cost extra synthesis calls (one per span) and are off by default.
+* Words matched in every language at once can collide between languages as more are added. Reading a collision between yes and no as no keeps the failure safe, at the cost of asking again.
 * Mixed-language memory is allowed, which keeps writes cheap but means keyword retrieval will not bridge languages.
 * Changing the recognizer's return type touches every caller of it and the tests that fake it.
 
@@ -206,6 +246,9 @@ With no configuration change behaviour is English as today, with deliberate exce
 * **Express accent as an engine parameter.** Engines do not agree on whether or how; routing to an engine that speaks the home language works with any engine that tolerates foreign text.
 * **Translate the system prompt per language.** More native-feeling instructions, but trait phrasing and the skills block would need a maintained translation per language, and current models follow English instructions to answer in other languages reliably. Revisit if a target language shows prompt-following problems.
 * **Embeddings for cross-language memory retrieval.** The right long-term answer for retrieval, but it adds a model, a vector store and a backfill. Deferred; 2.7 stays compatible.
+* **Word lists and patterns in the code, a branch per language.** Simplest for two languages, but every further one edits many modules, and a contributor has to find them all. Replaced by the language files of 2.11.
+* **Ask the model to read yes, stop and permission replies in any language.** Covers every language at once, but these decide what a task may do and must not depend on what a model says. Rejected.
+* **Match the user's words only against the turn language's file.** Fewer collisions, but a short answer in the other language of a bilingual user would be missed, and detection is least reliable on exactly such messages. Rejected.
 * **One personality per language.** Works with no code, but fragments the character's memory and identity along language lines. Profiles instead gain a home language and fluency.
 * **Fall back to the default language's phonetics when no engine speaks L.** Always produces sound, but it is mispronunciation the user hears as a bug, unless it is the deliberate accented route (2.5.3), which is reached only through a personality's fluency or an engine declared to tolerate foreign text.
 
@@ -219,10 +262,46 @@ With no configuration change behaviour is English as today, with deliberate exce
 
 ## 6. Implementation status
 
-Implemented: language tags (`es_MX`, `es-MX` and `es-mx` are one tag; a region tag is served by its primary language, section 2.1), turn-language resolution with the pin, detection window and `language.changed` event (2.2), recognizer language hint and `(text, language, confidence)` (2.3), the reply-language prompt line (2.4), engine capability declarations, native and accented routing, the "cannot speak" notice and the Piper language-to-voice map (2.5.1-2.5.5), per-language vocal cues (2.5.6), language-independent lip-sync (2.5.7), per-script keyword tokenising (2.7), the English and Spanish (`es`, with `es-mx` overrides) message catalogue (2.8), `set_language` / `get_language` and the health fields (2.9), and the nullable `language` chat column (2.10). Spanish for Mexico (`es-mx`) is the second reference language and is exercised end to end in `brain/tests/test_language.py` and `brain/tests/test_main.py`.
+Checked against the code on 2026-12-04.
 
-Not yet implemented: personality home language, fluency and `voice.languages` (the personality profile format of [ADR_PERSONALITY_PROFILES.md](ADR_PERSONALITY_PROFILES.md) does not exist in code yet; the default fully fluent personality is what runs, and the accented route is used only as the no-native-engine fallback), code-switching (2.6.1), right-to-left rendering (2.8) and the status page columns (2.9).
+**Implemented:**
 
-The built-in language identifier is a small offline script and stop-word detector behind the `identify(text)` contract (`brain/language.py`); it covers English, Spanish, German, French, Italian, Portuguese, Russian, Japanese, Chinese, Korean, Arabic and Hebrew and can be replaced by a better library without touching callers.
+* Language tags: `es_MX`, `es-MX` and `es-mx` are one tag, and a region tag is served by its primary language (2.1).
+* Turn-language resolution with the pin, detection window and `language.changed` event (2.2).
+* Recognizer language hint and `(text, language, confidence)`, a multilingual default model, and the one-time notice when a local English-only model is used for another language (2.3).
+* The reply-language prompt line, and reflection told to write memory notes in the conversation language (the pin, else the last turn language) when that is not English (2.4).
+* Engine capability declarations, native and accented routing, the "cannot speak" and "with an accent" notices, and the Piper language-to-voice map (2.5.1-2.5.5).
+* Per-language vocal cues (2.5.6), language-independent lip-sync (2.5.7).
+* Home language, general and per-language fluency, and the accent and wording tiers they drive. They are set on the Language page, and a personality profile can override any of them under `language`; what it leaves empty follows the page (2.6).
+* Code-switching: the prompt levels, and a mixed reply split into language spans that are each routed and synthesised separately. The spans are delivered as successive speech chunks rather than joined into one audio file. A span no engine can speak is spoken as the turn language (2.6.1).
+* Per-script keyword tokenising (2.7).
+* The English and Spanish (`es`, with `es-mx` overrides) message catalogue (2.8), and one language file per language with the word lists and patterns taken out of the code (2.11).
+* Right-to-left layout of the speech bubble and of messages in the status page's chat view, from the `rtl` key of the language files: the `speech` event carries `reply_rtl`, and the status page marks each message (2.8, 2.11). The bubble has no tail to mirror. No automated test covers the bubble's layout.
+* `set_language` / `get_language` / `auto_language` and the health fields (2.9).
+* On the status page: each chat message's language, and the pinned language, speakable languages and character language settings on the overview's Companion card (2.9, which placed the speakable languages on the voice view).
+* The nullable `language` chat column (2.10).
+* The companion's and the user's grammatical gender, in the prompt and in `es` / `es-mx` lines; `grammatical_gender` is marked for Spanish, French, Italian, Portuguese, German, Russian, Arabic, Hebrew and Urdu (2.12). Only English and Spanish have phrases for the user to state theirs; in other languages the `set_user_gender` action is what hears it.
+* The companion's own screen in the pinned or home language: permission questions, input bar, tray menu (2.8).
 
-**Language settings page (Admin app, Companion group).** Edits the character's language fields (home language, general and per-language fluency, code-switching, voice languages) and the detection levels (default language, languages in use, window, margin, native threshold, wording floor), and pins or releases the turn language. It follows the Model settings page: edit, "unsaved changes", Save or Discard, validation reasons shown from the brain. The status page relays to the brain (`/api/language/*`), which validates, writes one file `language_settings.json` in the deploy directory (atomically) and applies it to the running companion with no restart. `config.toml` is never written ([ADR_PERSONALITY_PROFILES.md](ADR_PERSONALITY_PROFILES.md): "Nothing writes config.toml"); while the file exists it overrides the config values, and "Back to config.toml" deletes it. The file holds the same keys a personality profile will carry under `language`, so a profile loader can replace it. Engine capabilities (`languages`, `selection`, `foreign_text`, `cloning`) are not on the page: they describe installed engines and stay in `config.toml`.
+Spanish for Mexico (`es-mx`) is the second reference language and is exercised end to end in `brain/tests/test_language.py` and `brain/tests/test_main.py`.
+
+**Not implemented, or different from the decision:**
+
+* `voice.languages` (2.6) is a Language page and `config.toml` value that is only reported. It does not pre-filter engines, and a personality's voice settings have no such field.
+* The gaps in language coverage listed below.
+
+The built-in language identifier is a small offline script and stop-word detector behind the `identify(text)` contract (`brain/language.py`); it covers English, Spanish, German, French, Italian, Portuguese, Russian, Japanese, Chinese, Korean, Arabic and Hebrew, takes its words and scripts from the language files, and can be replaced by a better library without touching callers.
+
+**Language files (2.11).** How much each file covers today:
+
+| Files | Cover |
+| --- | --- |
+| `en` | Every section |
+| `es`, `es-mx` | Canned lines, vocal cues, answers, stop, language requests, permissions, transcripts, skill search, reading a look version number, and unlocking the look or returning to a generated one |
+| `de`, `fr`, `it`, `pt` | Name and recognising the language; no canned lines or commands |
+| `ru`, `ja`, `zh`, `ko`, `ar`, `he` | Name and recognising the script |
+| `pt-br`, `fa`, `ur` | Name (and, for `fa` and `ur`, right-to-left) |
+
+Still English only: Spanish direct requests to change, switch, revert or rebuild the look (they work only when the model sends the action), noticing a reply that says it is switching and does nothing, status-page chrome and KDE shortcut names (2.8), the short descriptions of a running task's steps, which the model writes, and raw technical errors from a failed model build.
+
+**Language settings page (Admin app, Companion group).** Edits the character's language fields (home language, general and per-language fluency, code-switching, voice languages) and the detection levels (default language, languages in use, window, margin, native threshold, wording floor), and pins or releases the turn language. It follows the Model settings page: edit, "unsaved changes", Save or Discard, validation reasons shown from the brain. The status page relays to the brain (`/api/language/*`), which validates, writes one file `language_settings.json` in the deploy directory (atomically) and applies it to the running companion with no restart. `config.toml` is never written ([ADR_PERSONALITY_PROFILES.md](ADR_PERSONALITY_PROFILES.md): "Nothing writes config.toml"); while the file exists it overrides the config values, and "Back to config.toml" deletes it. A personality profile carries `home`, `fluency`, `fluency_by_language` and `code_switching` under `language`, and while it is active what it sets takes the place of the page's value (per-language levels are added to the page's). Engine capabilities (`languages`, `selection`, `foreign_text`, `cloning`) are not on the page: they describe installed engines and stay in `config.toml`.

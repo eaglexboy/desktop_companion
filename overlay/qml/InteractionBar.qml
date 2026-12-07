@@ -16,14 +16,17 @@ Rectangle {
     border.width: 2
 
     property string pushToTalkMode: "hold"
+    // Fallbacks only; Main.qml binds these to the daemon's text.
+    property string placeholder: "Say something..."
+    property string talkLabel: "PTT"
 
     signal textSubmitted(string text)
-    signal micPressed()
-    signal micReleased()
-    signal micToggled()
+    signal micPressed
+    signal micReleased
+    signal micToggled
 
     function focusInput() {
-        textField.forceActiveFocus()
+        textField.forceActiveFocus();
     }
 
     Row {
@@ -35,14 +38,17 @@ Rectangle {
             id: textField
             width: parent.width - micButton.width - parent.spacing
             height: parent.height
-            placeholderText: "Say something..."
+            placeholderText: root.placeholder
             color: "white"
             placeholderTextColor: "#9090a0"
-            background: Rectangle { color: "#3a3a52"; radius: 6 }
+            background: Rectangle {
+                color: "#3a3a52"
+                radius: 6
+            }
             onAccepted: {
                 if (text.length > 0) {
-                    root.textSubmitted(text)
-                    text = ""
+                    root.textSubmitted(text);
+                    text = "";
                 }
             }
         }
@@ -58,7 +64,7 @@ Rectangle {
             // follow-on polish item, not functionally blocking.
             Text {
                 anchors.centerIn: parent
-                text: "PTT"
+                text: root.talkLabel
                 font.pixelSize: 9
                 color: "white"
             }
@@ -66,9 +72,12 @@ Rectangle {
             MouseArea {
                 id: micArea
                 anchors.fill: parent
-                onPressed: if (root.pushToTalkMode === "hold") root.micPressed()
-                onReleased: if (root.pushToTalkMode === "hold") root.micReleased()
-                onClicked: if (root.pushToTalkMode === "toggle") root.micToggled()
+                onPressed: if (root.pushToTalkMode === "hold")
+                    root.micPressed()
+                onReleased: if (root.pushToTalkMode === "hold")
+                    root.micReleased()
+                onClicked: if (root.pushToTalkMode === "toggle")
+                    root.micToggled()
             }
         }
     }

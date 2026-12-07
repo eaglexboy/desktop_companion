@@ -15,7 +15,9 @@ from typing import Any
 
 from brain.skills.registry import SkillCall
 
-_FENCE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
+_FENCE = re.compile(
+    r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE
+)
 
 
 # Appended to the last user message of every skills-enabled turn, and used as the
@@ -41,7 +43,9 @@ class ParsedReply:
 
 # A reply cut off inside the object: `{"say": "Hi", "do": []` (the closing brace never came) or
 # `{"say": "Hi, there` (cut off in the middle of the sentence).
-_TRUNCATED_SAY = re.compile(r'^\s*\{\s*"say"\s*:\s*"((?:[^"\\]|\\.)*)', re.DOTALL)
+_TRUNCATED_SAY = re.compile(
+    r'^\s*\{\s*"say"\s*:\s*"((?:[^"\\]|\\.)*)', re.DOTALL
+)
 
 
 def _first_object(text: str) -> dict[str, Any] | None:
@@ -91,7 +95,9 @@ def parse_reply(raw: str) -> ParsedReply:
             if isinstance(item, dict) and isinstance(item.get("skill"), str):
                 args = item.get("args")
                 actions.append(
-                    SkillCall(item["skill"], args if isinstance(args, dict) else {})
+                    SkillCall(
+                        item["skill"], args if isinstance(args, dict) else {}
+                    )
                 )
     return ParsedReply(say=obj["say"].strip(), actions=actions, structured=True)
 

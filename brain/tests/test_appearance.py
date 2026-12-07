@@ -61,7 +61,10 @@ def _settings(tmp_path: Path, blender_bin: str) -> Settings:
                     "model": "test-model",
                 }
             },
-            "appearance": {"blender_bin": blender_bin, "keep_recent_versions": 2},
+            "appearance": {
+                "blender_bin": blender_bin,
+                "keep_recent_versions": 2,
+            },
         }
     )
 
@@ -110,7 +113,9 @@ _FAKE_BLENDER_HANGS = textwrap.dedent("""\
     """)
 
 
-def _write_fake_blender(tmp_path: Path, script: str, name: str = "fake_blender") -> str:
+def _write_fake_blender(
+    tmp_path: Path, script: str, name: str = "fake_blender"
+) -> str:
     path = tmp_path / name
     path.write_text(script)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
@@ -140,7 +145,11 @@ def test_verify_build_output_rejects_missing_viseme_keys(tmp_path):
     glb.write_bytes(b"glTF" + b"\x00" * 10)
     build_json = {
         "viseme_shape_keys": ["viseme_A"],
-        "animation_clips": [{"name": "idle_x"}, {"name": "move"}, {"name": "think"}],
+        "animation_clips": [
+            {"name": "idle_x"},
+            {"name": "move"},
+            {"name": "think"},
+        ],
     }
     with pytest.raises(GenerationError, match="viseme shape keys"):
         _verify_build_output(glb, build_json, has_face=True)
@@ -149,7 +158,10 @@ def test_verify_build_output_rejects_missing_viseme_keys(tmp_path):
 def test_verify_build_output_rejects_missing_core_clips(tmp_path):
     glb = tmp_path / "ok.glb"
     glb.write_bytes(b"glTF" + b"\x00" * 10)
-    build_json = {"viseme_shape_keys": [], "animation_clips": [{"name": "idle_x"}]}
+    build_json = {
+        "viseme_shape_keys": [],
+        "animation_clips": [{"name": "idle_x"}],
+    }
     with pytest.raises(GenerationError, match="core clip"):
         _verify_build_output(glb, build_json, has_face=False)
 
@@ -159,7 +171,11 @@ def test_verify_build_output_accepts_valid_output(tmp_path):
     glb.write_bytes(b"glTF" + b"\x00" * 10)
     build_json = {
         "viseme_shape_keys": [f"viseme_{c}" for c in "ABCDEFGHX"],
-        "animation_clips": [{"name": "idle_x"}, {"name": "move"}, {"name": "think"}],
+        "animation_clips": [
+            {"name": "idle_x"},
+            {"name": "move"},
+            {"name": "think"},
+        ],
     }
     _verify_build_output(glb, build_json, has_face=True)  # must not raise
 
@@ -190,7 +206,9 @@ async def test_publish_writes_manifest_and_glb_atomically(tmp_path):
 
     assert not any(p.suffix == ".tmp" for p in settings.assets_dir.iterdir())
     assert not any(p.suffix == ".tmp" for p in settings.current_dir.iterdir())
-    assert not any(p.suffix == ".tmp" for p in settings.deploy_dir.glob("*.tmp"))
+    assert not any(
+        p.suffix == ".tmp" for p in settings.deploy_dir.glob("*.tmp")
+    )
 
 
 @pytest.mark.asyncio
@@ -215,7 +233,9 @@ async def test_publish_fails_cleanly_on_build_failure(tmp_path):
     settings = _settings(tmp_path, bin_path)
 
     with pytest.raises(GenerationError, match="budget_exceeded"):
-        await compile_and_publish(settings, _look_spec(), is_user_present=lambda: True)
+        await compile_and_publish(
+            settings, _look_spec(), is_user_present=lambda: True
+        )
 
     assert load_manifest(settings.deploy_dir) is None  # live state untouched
 
@@ -272,13 +292,17 @@ def test_reveal_staged_raises_if_nothing_staged(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_timeout_kills_process_and_discards_scratch(tmp_path, monkeypatch):
+async def test_timeout_kills_process_and_discards_scratch(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr(blender_gen, "BUILD_TIMEOUT_S", 0.3)
     bin_path = _write_fake_blender(tmp_path, _FAKE_BLENDER_HANGS)
     settings = _settings(tmp_path, bin_path)
 
     with pytest.raises(BuildTimeoutError):
-        await compile_and_publish(settings, _look_spec(), is_user_present=lambda: True)
+        await compile_and_publish(
+            settings, _look_spec(), is_user_present=lambda: True
+        )
 
     assert list(settings.workspace_dir.glob("blender_build/*")) == []
 
@@ -291,7 +315,9 @@ async def test_cancel_running_build_raises_build_cancelled(tmp_path):
     settings = _settings(tmp_path, bin_path)
 
     task = asyncio.create_task(
-        compile_and_publish(settings, _look_spec(), is_user_present=lambda: True)
+        compile_and_publish(
+            settings, _look_spec(), is_user_present=lambda: True
+        )
     )
     for _ in range(50):
         if blender_gen._current_proc is not None:
@@ -312,7 +338,9 @@ def test_cancel_running_build_returns_false_when_idle():
 
 
 @pytest.mark.asyncio
-async def test_publish_surfaces_exdev_rather_than_swallowing_it(tmp_path, monkeypatch):
+async def test_publish_surfaces_exdev_rather_than_swallowing_it(
+    tmp_path, monkeypatch
+):
     bin_path = _write_fake_blender(tmp_path, _FAKE_BLENDER_OK)
     settings = _settings(tmp_path, bin_path)
 
@@ -325,5 +353,7 @@ async def test_publish_surfaces_exdev_rather_than_swallowing_it(tmp_path, monkey
 
     monkeypatch.setattr(os, "replace", flaky_replace)
     with pytest.raises(OSError) as exc_info:
-        await compile_and_publish(settings, _look_spec(), is_user_present=lambda: True)
+        await compile_and_publish(
+            settings, _look_spec(), is_user_present=lambda: True
+        )
     assert exc_info.value.errno == errno.EXDEV

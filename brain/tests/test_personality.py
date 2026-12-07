@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from brain.config import MOOD_NAMES, TRAIT_NAMES
 from brain.personality.state import AGENT_STATE_KEYS, PersonalityStore
@@ -269,6 +270,25 @@ def test_recent_conversation_is_oldest_first_limited_and_starts_on_a_user_turn(
         "c",
         "d",
     ]
+
+
+def test_a_reply_keeps_the_actions_it_took_for_the_conversation_that_follows(
+    tmp_path,
+):
+    store = _store(tmp_path)
+    store.log_interaction("user", "count the words")
+    store.log_interaction(
+        "assistant",
+        "On it!",
+        actions=[{"skill": "start_task", "args": {"goal": "g" * 900}}],
+    )
+    store.log_interaction("user", "thanks")
+    store.log_interaction("assistant", "Welcome.")
+    turns: list[Any] = store.recent_conversation()
+    first, reply, _, plain = turns
+    assert "do" not in first and "do" not in plain
+    assert reply["do"][0]["skill"] == "start_task"
+    assert len(reply["do"][0]["args"]["goal"]) == 300
 
 
 def test_recent_conversation_ignores_turns_older_than_the_max_age(tmp_path):

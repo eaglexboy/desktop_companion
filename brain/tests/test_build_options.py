@@ -9,7 +9,7 @@ from typing import Any, cast
 
 import pytest
 
-from brain.appearance import models
+from brain.appearance import model_settings, models
 from brain.appearance.build_options import HAIR_MATERIAL, build_options
 from brain.appearance.spec import (
     AccessoriesSpec,
@@ -105,6 +105,20 @@ def test_an_installed_quaternius_body_is_labelled_and_gives_reasons(
         "note"
     ]  # a textured body says it keeps its own colors
     assert options["standard_humanoid_female"]["has_face"] is True
+
+
+def test_an_installed_body_with_a_face_sidecar_has_a_face(
+    deploy: Path,
+) -> None:
+    """Its own file has no mouth (`.caps.json` says so); the build draws one."""
+    model = _install(deploy, "custom_templates", "mascot", CAPS_NO_HANDS)
+    assert _bodies(deploy)["custom:mascot"]["has_face"] is False
+    models.face_sidecar_path(model).write_text("{}")
+    assert _bodies(deploy)["custom:mascot"]["has_face"] is True
+    assert (
+        model_settings.alignment_spec(deploy, "custom:mascot", None).has_face
+        is True
+    )
 
 
 def test_an_outfit_model_made_for_the_body_makes_outfit_available(

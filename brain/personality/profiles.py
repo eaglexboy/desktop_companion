@@ -218,6 +218,9 @@ class LanguageDoc(_Doc):
     code_switching: int | None = Field(
         default=None, ge=0, le=100
     )  # None = the page's
+    gender: Literal["", "neutral", "feminine", "masculine"] = (
+        ""  # "" = the page's
+    )
 
     @field_validator("home")
     @classmethod
@@ -249,6 +252,7 @@ class LanguageDoc(_Doc):
             or self.fluency is not None
             or self.fluency_by_language
             or self.code_switching is not None
+            or self.gender
         )
 
 
