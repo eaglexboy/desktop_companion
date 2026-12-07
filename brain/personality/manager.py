@@ -11,7 +11,10 @@ here writes `config.toml`.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import re
+import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -54,6 +57,7 @@ from brain.personality.profiles import (
     ProfileStore,
     VoiceDoc,
     clean_file_name,
+    slugify,
     validation_message,
     wav_info,
 )
@@ -94,6 +98,17 @@ def _plain(look: LookSpec) -> LookSpec:
     )
 
 
+def _locked(method):
+    """Run a method that rewrites profile files while no other one does."""
+
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self._files:
+            return method(self, *args, **kwargs)
+
+    return run
+
+
 class PersonalityManager:
     def __init__(
         self,
@@ -114,6 +129,9 @@ class PersonalityManager:
         self._language = language  # the turn's language settings (its levels follow the active one)
         self.profiles = profiles or ProfileStore(settings.deploy_dir)
         self._busy = False
+        # Held while a profile file is read and written back, so a save in another thread cannot
+        # put a renamed folder back under its old name.
+        self._files = threading.RLock()
         # True while a load has begun changing the look and the active one is still the
         # outgoing personality: what is worn then is not its own
         self._look_in_transit = False
@@ -207,6 +225,10 @@ class PersonalityManager:
         active profile's file. A failed write leaves the previous file; never raises.
         While another personality's look is being put on, the saved look and picture stay.
         """
+        with self._files:
+            return self._snapshot(reason)
+
+    def _snapshot(self, reason: str) -> bool:
         profile = self.active_profile()
         if profile is None:
             return False
@@ -327,6 +349,28 @@ class PersonalityManager:
         emit("personality.saved", {"id": profile_id, "reason": "created"})
         return profile
 
+    def ensure_default(self) -> Profile | None:
+        """An instance with no personalities gets one, made from the companion as it is and
+        active, so there is always a character to edit or to come back to. Never raises.
+        """
+        root = self.profiles.root
+        try:
+            if self.active_id is not None or (
+                root.is_dir() and any(p.is_dir() for p in root.iterdir())
+            ):
+                return None
+            profile = self.create_from_current(
+                self._store.get_identity_name() or "Default"
+            )
+        except Exception:
+            logger.exception("could not create the default personality")
+            return None
+        logger.info(
+            "created the personality %r; edit it on the Admin app's Personalities page",
+            profile.display_name,
+        )
+        return profile
+
     def create_blank(self, document: dict[str, Any]) -> Profile:
         """A new profile written from the page: neutral traits unless given, no body (it
         keeps whatever look is on when loaded) and no voice unless one is added.
@@ -363,12 +407,35 @@ class PersonalityManager:
 
     # --- editing ------------------------------------------------------------------------
 
+    def _renamed_id(self, current: Profile, updated: Profile) -> str | None:
+        """The folder an edited profile should move to, or None to stay. It moves with a new
+        name, and on any save while its folder still carries an older one.
+        """
+        slug = slugify(updated.display_name)
+        fits = current.id == slug or re.fullmatch(
+            re.escape(slug[:44]) + r"-\d+", current.id
+        )
+        new_name = updated.display_name != current.display_name
+        if not new_name and fits:
+            return None
+        if self._busy:
+            if new_name:
+                raise ProfileError("still changing, try again in a moment")
+            return None
+        wanted = self.profiles.new_id(updated.display_name, current.id)
+        return None if wanted == current.id else wanted
+
     def update(self, profile_id: str, changes: dict[str, Any]) -> Profile:
         """Apply the page's edits. The look is not editable here (it is whatever the character
         last wore) except for its model, which `change_model` handles; the voice sample has its own
         call. Editing the active personality also changes the live character, because the live
-        state is what gets saved next.
+        state is what gets saved next. A new name also renames the folder, so the returned id
+        can differ from the one asked for.
         """
+        with self._files:
+            return self._update(profile_id, changes)
+
+    def _update(self, profile_id: str, changes: dict[str, Any]) -> Profile:
         current = self.profiles.get(profile_id)
         merged = current.dump()
         for key in (
@@ -398,8 +465,19 @@ class PersonalityManager:
             )
         if updated.voice is not None and updated.voice.is_empty:
             updated.voice = None
-        self.profiles.save(updated)
-        if updated.id == self.active_id:
+        active = current.id == self.active_id
+        new_id = self._renamed_id(current, updated)
+        if new_id is not None:
+            self.profiles.rename(current.id, new_id)
+            updated.id = new_id
+        try:
+            self.profiles.save(updated)
+        except OSError:
+            if new_id is not None:
+                self.profiles.rename(new_id, current.id)
+            raise
+        if active:
+            self._store.set_agent_state("active_personality", updated.id)
             self._store.set_traits(updated.traits)
             self._store.set_identity_name(
                 updated.identity_name or updated.display_name
@@ -698,6 +776,7 @@ class PersonalityManager:
             )
         return profile
 
+    @_locked
     def set_voice_sample(
         self, profile_id: str, data: bytes | None, name: str = ""
     ) -> Profile:
@@ -719,6 +798,7 @@ class PersonalityManager:
             self._apply_voice(profile)
         return profile
 
+    @_locked
     def delete(self, profile_id: str) -> None:
         """Remove the folder. Deleting the active one also drops its live private notes and
         puts the configured voice back; the companion itself carries on as it is.

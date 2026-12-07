@@ -107,6 +107,10 @@ Loading the already-active personality is a no-op that says so. A load requested
 
 ### 2.5 Save (unload / swap)
 
+**Default.** When the brain starts and no personality folder exists, it creates one from the companion as it is and makes it active.
+
+**Renaming** a personality renames its folder and id to match; a folder still carrying an older name is moved on the next save.
+
 The `traits`, `identity` and `self_memories` data are the **live** state of the active personality; the profile file is its **last saved** state. Saving copies live to file.
 
 * **On swap:** step 2 above.
