@@ -10,6 +10,7 @@
   --warn: #b7791f;
   --bad: #c0392b;
   --accent: #2a78d6;
+  --link: #1b5cab;
   --s1: #2a78d6;
   --s2: #eb6834;
   --s3: #1baf7a;
@@ -28,6 +29,7 @@
     --warn: #e0a84a;
     --bad: #ef6b5c;
     --accent: #3987e5;
+    --link: #8fc1ff;
     --s1: #3987e5;
     --s2: #d95926;
     --s3: #199e70;
@@ -46,6 +48,7 @@
   --warn: #e0a84a;
   --bad: #ef6b5c;
   --accent: #3987e5;
+  --link: #8fc1ff;
   --s1: #3987e5;
   --s2: #d95926;
   --s3: #199e70;

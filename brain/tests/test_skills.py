@@ -195,12 +195,16 @@ async def test_describe_reports_every_skill_with_usage_counters():
         "set_language",
         "get_language",
         "auto_language",
+        "set_user_gender",
         "unlock_look",
         "load_personality",
         "list_personalities",
         "save_personality",
         "create_personality",
         "transcribe_audio",
+        "start_task",
+        "task_status",
+        "cancel_task",
     }
     assert (
         by_name["change_look"]["enabled"] is False
@@ -286,3 +290,52 @@ def test_a_reply_cut_off_inside_the_sentence_keeps_what_was_said_and_runs_nothin
         "ok",
         [],
     )  # an action cut off in the middle is never guessed
+
+
+def test_a_param_may_allow_longer_text_than_the_default():
+    from brain.skills.registry import (
+        MAX_STRING_ARG,
+        Param,
+        Skill,
+        SkillCall,
+        SkillRegistry,
+    )
+
+    async def handler(args, state):
+        return "ok"
+
+    registry = SkillRegistry()
+    registry.register(
+        Skill("long", "x", handler, (Param("goal", "g", max_chars=1000),))
+    )
+    registry.register(Skill("short", "x", handler, (Param("goal", "g"),)))
+    text = "x" * (MAX_STRING_ARG + 50)
+    assert registry.validate(SkillCall("long", {"goal": text}))["goal"] == text
+    with pytest.raises(Exception, match="too long"):
+        registry.validate(SkillCall("short", {"goal": text}))
+
+
+def test_the_helper_hand_off_stays_on_while_an_installed_skill_is_enabled():
+    from brain.skills.builtin import DELEGATION, register_builtin
+
+    everything = SkillRegistry(disabled={"start_task", "gesture"})
+    register_builtin(everything)
+    assert everything.get("start_task") is None
+    on = {"yes": True}
+    everything.keep_on = lambda: DELEGATION if on["yes"] else frozenset()
+    assert everything.get("start_task") is not None
+    assert everything.get("task_status") is not None
+    assert everything.get("gesture") is None  # only the hand-off is kept
+    assert "start_task(" in everything.prompt_block()
+    on["yes"] = False
+    assert everything.get("start_task") is None
+
+
+def test_with_every_built_in_off_and_no_installed_skill_the_model_just_talks():
+    from brain.skills.builtin import register_builtin
+
+    bare = SkillRegistry(disabled={"start_task"})
+    register_builtin(bare)
+    for each in list(bare._skills):
+        bare._disabled.add(each)
+    assert bare.prompt_block() == ""

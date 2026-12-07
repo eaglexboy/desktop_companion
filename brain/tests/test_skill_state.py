@@ -68,10 +68,17 @@ def views_of(root, store, skills):
 # --- identity ------------------------------------------------------------------------
 
 
-def test_ids_are_source_slash_name_and_clashing_names_get_a_static_source_suffix(env):
+def test_ids_are_source_slash_name_and_clashing_names_get_a_static_source_suffix(
+    env,
+):
     root, _store, skills = env
     ids = sorted(skill_id(root, k) for k in skills)
-    assert ids == ["anthropics/pdf", "hermes/arxiv", "hermes/pdf", "hermes/risky"]
+    assert ids == [
+        "anthropics/pdf",
+        "hermes/arxiv",
+        "hermes/pdf",
+        "hermes/risky",
+    ]
     names = display_names(root, skills)
     assert names["hermes/arxiv"] == "arxiv"
     assert (
@@ -80,7 +87,9 @@ def test_ids_are_source_slash_name_and_clashing_names_get_a_static_source_suffix
     )
 
 
-def test_resolve_prefers_exact_id_then_alias_and_refuses_ambiguous_bare_names(env):
+def test_resolve_prefers_exact_id_then_alias_and_refuses_ambiguous_bare_names(
+    env,
+):
     root, store, skills = env
     v = views_of(root, store, skills)
     assert (
@@ -97,12 +106,16 @@ def test_resolve_prefers_exact_id_then_alias_and_refuses_ambiguous_bare_names(en
 # --- enabling rules ------------------------------------------------------------------
 
 
-def test_imports_start_disabled_and_hand_placed_skills_start_enabled(tmp_path, env):
+def test_imports_start_disabled_and_hand_placed_skills_start_enabled(
+    tmp_path, env
+):
     root, store, skills = env
     assert not any(v.enabled for v in views_of(root, store, skills))
     put(root, None, "mine")
     skills, _ = discover(root)
-    mine = next(v for v in views_of(root, store, skills) if v.id == "local/mine")
+    mine = next(
+        v for v in views_of(root, store, skills) if v.id == "local/mine"
+    )
     assert (
         mine.tier == "local"
         and mine.enabled
@@ -115,7 +128,9 @@ def test_enabling_needs_confirmation_but_disabling_does_not(env):
     root, store, skills = env
     kw = {"changed_by": "cli", "max_pinned": 8}
     with pytest.raises(StateChangeError, match="confirmation"):
-        change_state(store, views_of(root, store, skills), "arxiv", enabled=True, **kw)
+        change_state(
+            store, views_of(root, store, skills), "arxiv", enabled=True, **kw
+        )
     assert change_state(
         store,
         views_of(root, store, skills),
@@ -131,21 +146,38 @@ def test_enabling_needs_confirmation_but_disabling_does_not(env):
 
 def test_flagged_skills_need_their_name_typed(env):
     root, store, skills = env
-    kw = {"changed_by": "api", "max_pinned": 8, "enabled": True, "confirmed": True}
+    kw = {
+        "changed_by": "api",
+        "max_pinned": 8,
+        "enabled": True,
+        "confirmed": True,
+    }
     with pytest.raises(StateChangeError, match="flagged"):
         change_state(
-            store, views_of(root, store, skills), "risky", confirm_text="yes", **kw
+            store,
+            views_of(root, store, skills),
+            "risky",
+            confirm_text="yes",
+            **kw,
         )
     assert change_state(
-        store, views_of(root, store, skills), "risky", confirm_text="Risky", **kw
+        store,
+        views_of(root, store, skills),
+        "risky",
+        confirm_text="Risky",
+        **kw,
     ).enabled
 
 
-def test_pinning_needs_an_enabled_skill_respects_the_cap_and_disabling_unpins(env):
+def test_pinning_needs_an_enabled_skill_respects_the_cap_and_disabling_unpins(
+    env,
+):
     root, store, skills = env
     base = {"changed_by": "cli", "max_pinned": 1}
     with pytest.raises(StateChangeError, match="enabled"):
-        change_state(store, views_of(root, store, skills), "arxiv", pinned=True, **base)
+        change_state(
+            store, views_of(root, store, skills), "arxiv", pinned=True, **base
+        )
     change_state(
         store,
         views_of(root, store, skills),
@@ -167,7 +199,11 @@ def test_pinning_needs_an_enabled_skill_respects_the_cap_and_disabling_unpins(en
     ).pinned
     with pytest.raises(StateChangeError, match="at most 1"):
         change_state(
-            store, views_of(root, store, skills), "hermes/pdf", pinned=True, **base
+            store,
+            views_of(root, store, skills),
+            "hermes/pdf",
+            pinned=True,
+            **base,
         )
     after = change_state(
         store, views_of(root, store, skills), "arxiv", enabled=False, **base
@@ -178,18 +214,30 @@ def test_pinning_needs_an_enabled_skill_respects_the_cap_and_disabling_unpins(en
 def test_aliases_are_validated_unique_and_usable_as_references(env):
     root, store, skills = env
     kw = {"changed_by": "cli", "max_pinned": 8}
-    change_state(store, views_of(root, store, skills), "hermes/pdf", alias="docs", **kw)
+    change_state(
+        store, views_of(root, store, skills), "hermes/pdf", alias="docs", **kw
+    )
     assert resolve(views_of(root, store, skills), "docs").id == "hermes/pdf"
     with pytest.raises(StateChangeError, match="already used"):
         change_state(
-            store, views_of(root, store, skills), "anthropics/pdf", alias="docs", **kw
+            store,
+            views_of(root, store, skills),
+            "anthropics/pdf",
+            alias="docs",
+            **kw,
         )
     with pytest.raises(StateChangeError, match="lowercase"):
         change_state(
-            store, views_of(root, store, skills), "arxiv", alias="Bad Alias", **kw
+            store,
+            views_of(root, store, skills),
+            "arxiv",
+            alias="Bad Alias",
+            **kw,
         )
     assert (
-        change_state(store, views_of(root, store, skills), "docs", alias="", **kw).alias
+        change_state(
+            store, views_of(root, store, skills), "docs", alias="", **kw
+        ).alias
         is None
     )
 
@@ -214,7 +262,11 @@ def test_state_survives_reopening_the_database(tmp_path):
     a.close()
     b = SkillStateStore(db)
     s = b.get("x/y")
-    assert s is not None and (s.enabled, s.pinned, s.alias) == (True, True, "why")
+    assert s is not None and (s.enabled, s.pinned, s.alias) == (
+        True,
+        True,
+        "why",
+    )
     b.close()
 
 
@@ -241,7 +293,8 @@ def test_skill_tokens_never_exceed_the_budget_however_many_skills_exist():
         (
             f"s/{i}",
             context.stub(
-                f"skill-{i}", f"Does thing number {i}. And more words follow here."
+                f"skill-{i}",
+                f"Does thing number {i}. And more words follow here.",
             ),
         )
         for i in range(5000)
@@ -268,7 +321,9 @@ def test_summary_reports_the_meter_and_that_nothing_is_in_a_prompt_yet(env):
         confirmed=True,
         **kw,
     )
-    change_state(store, views_of(root, store, skills), "arxiv", pinned=True, **kw)
+    change_state(
+        store, views_of(root, store, skills), "arxiv", pinned=True, **kw
+    )
     meter = summarize(SkillsConfig(), 8192, views_of(root, store, skills))
     assert (
         meter["installed"],
@@ -287,7 +342,11 @@ def test_context_tokens_exists_on_every_backend_and_the_smallest_is_used():
 
     llm = LLMConfig.model_validate(
         {
-            "local": {"base_url": "http://x/v1", "model": "m", "context_tokens": 16384},
+            "local": {
+                "base_url": "http://x/v1",
+                "model": "m",
+                "context_tokens": 16384,
+            },
             "cloud": {
                 "big": {
                     "provider_type": "anthropic",
@@ -332,7 +391,10 @@ def test_source_label_is_the_repo_name_unless_a_different_owner_already_took_it(
     dest = tmp_path / "skills"
     src = put(tmp_path / "src", None, "one")
     assert install(
-        src, dest, source="skills", origin="https://github.com/anthropics/skills"
+        src,
+        dest,
+        source="skills",
+        origin="https://github.com/anthropics/skills",
     ).ok
     assert _label_from("https://github.com/anthropics/skills", dest) == "skills"
     assert (
@@ -341,12 +403,17 @@ def test_source_label_is_the_repo_name_unless_a_different_owner_already_took_it(
     )
 
 
-def test_importer_records_the_category_from_the_path_inside_the_repository(tmp_path):
+def test_importer_records_the_category_from_the_path_inside_the_repository(
+    tmp_path,
+):
     repo = tmp_path / "repo"
     put(repo / "research", None, "arxiv")
     put(repo, None, "toplevel")
     assert (
-        main([str(repo), "--dest", str(tmp_path / "out"), "--source-label", "r"]) == 0
+        main(
+            [str(repo), "--dest", str(tmp_path / "out"), "--source-label", "r"]
+        )
+        == 0
     )
     skills, _ = discover(tmp_path / "out")
     cats = {}

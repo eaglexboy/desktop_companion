@@ -1,0 +1,7 @@
+# Persian.
+
+name = "Persian"
+native_name = "فارسی"
+priority = 120
+codes = ["fas", "per"]
+rtl = true

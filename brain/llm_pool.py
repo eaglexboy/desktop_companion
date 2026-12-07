@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -18,6 +20,79 @@ logger = logging.getLogger(__name__)
 Message = dict[str, str]
 
 _FAILURE_COOLDOWN_S = 60.0
+_DEFAULT_RETRY_AFTER_S = 30.0
+_MAX_RETRY_AFTER_S = 3600.0
+
+
+# A caller that wants the real token counts of what it asks (an agent, for its
+# budget) puts a list here; each client appends what the provider reported.
+usage_sink: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "llm_usage_sink", default=None
+)
+
+
+# A caller whose requests may take longer than the provider's own `timeout_s`
+# (an agent: a long conversation and a long answer) sets the seconds here.
+request_timeout: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "llm_request_timeout", default=None
+)
+
+
+# A caller that reads every reply as one JSON object (an agent) sets this: a local
+# server is then asked to produce only JSON. Without it, a model that opens its
+# reply with a tool-call tag gets it taken for a tool call and answered as empty.
+json_reply: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "llm_json_reply", default=False
+)
+# What a server that does not know `response_format` answers.
+_REFUSED_REQUEST = (400, 422)
+
+
+def _timeout_kwargs() -> dict[str, Any]:
+    """What a request passes to wait as long as its caller asked; empty keeps
+    the client's own."""
+    seconds = request_timeout.get()
+    return {} if seconds is None else {"timeout": seconds}
+
+
+def is_timeout(exc: BaseException | None) -> bool:
+    """Whether a failed request, or what caused its failure, was a timeout."""
+    while exc is not None:
+        if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+class EmptyReply(RuntimeError):
+    """A provider answered, with no words in it. It is up: not a reason to hold
+    off asking it."""
+
+
+def _report_usage(total: object) -> None:
+    sink = usage_sink.get()
+    if sink is not None and isinstance(total, int) and total > 0:
+        sink.append(total)
+
+
+def retry_after_s(exc: BaseException) -> float | None:
+    """Seconds a provider asked us to wait, if `exc` is its "too many requests"
+    answer (HTTP 429, from httpx or the Anthropic SDK); None for anything else.
+    """
+    response: Any = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) != 429:
+        return None
+    try:
+        asked = float(response.headers.get("retry-after", ""))
+    except (TypeError, ValueError, AttributeError):
+        asked = _DEFAULT_RETRY_AFTER_S
+    return min(max(asked, 1.0), _MAX_RETRY_AFTER_S)
+
+
+def estimate_message_tokens(messages: list, reply: str = "") -> int:
+    """About four characters to a token: enough for a per-minute count."""
+    chars = sum(len(m.get("content", "")) for m in messages) + len(reply)
+    return chars // 4 + 1
 
 
 class LLMClient(ABC):
@@ -44,6 +119,38 @@ class LocalLLMClient(LLMClient):
         self._http = httpx.AsyncClient(
             base_url=config.base_url, timeout=config.timeout_s
         )
+        self._no_json_mode = False  # learned from the server's refusal
+
+    async def _post(self, payload: dict[str, Any]) -> httpx.Response:
+        return await self._http.post(
+            "/chat/completions", json=payload, **_timeout_kwargs()
+        )
+
+    async def _send(self, payload: dict[str, Any]) -> httpx.Response:
+        """The request, in JSON mode when the caller asked for it and the server
+        takes it. Not with reasoning on: the thinking is not JSON."""
+        if (
+            not json_reply.get()
+            or self._no_json_mode
+            or self._config.reasoning
+            or "response_format" in payload
+        ):
+            return await self._post(payload)
+        response = await self._post(
+            {**payload, "response_format": {"type": "json_object"}}
+        )
+        if response.status_code not in _REFUSED_REQUEST:
+            return response
+        # It may have refused something else (too long a conversation): only a
+        # request that works without it shows that JSON mode was the reason.
+        response = await self._post(payload)
+        if response.is_success:
+            self._no_json_mode = True
+            logger.warning(
+                "Local LLM at %s does not take JSON mode; asking without it",
+                self._config.base_url,
+            )
+        return response
 
     async def chat(
         self, messages: list[Message], *, max_tokens: int = 1024, **kwargs
@@ -64,7 +171,7 @@ class LocalLLMClient(LLMClient):
             )
         started = time.monotonic()
         try:
-            response = await self._http.post("/chat/completions", json=payload)
+            response = await self._send(payload)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             emit(
@@ -83,6 +190,7 @@ class LocalLLMClient(LLMClient):
         # the field is `reasoning_content` on older vLLM, `reasoning` on newer.
         reasoning = message.get("reasoning_content") or message.get("reasoning")
         usage = data.get("usage") or {}
+        _report_usage(usage.get("total_tokens"))
         emit(
             "llm.call",
             {
@@ -114,9 +222,11 @@ class LocalLLMClient(LLMClient):
             reasoning = message.get("reasoning") or message.get(
                 "reasoning_content"
             )
-            raise RuntimeError(
+            finish = data["choices"][0].get("finish_reason")
+            calls = len(message.get("tool_calls") or [])
+            raise EmptyReply(
                 f"Local LLM at {self._config.base_url} returned empty content "
-                f"(reasoning={reasoning!r}). If this is a reasoning model, it likely spent "
+                f"(finish_reason={finish!r}, tool_calls={calls}, reasoning={reasoning!r}). If this is a reasoning model, it likely spent "
                 "its whole max_tokens budget thinking before emitting an answer. Fix: add "
                 "`extra_body = { chat_template_kwargs = { enable_thinking = false } }` "
                 "to this server's [llm.local] config."
@@ -170,12 +280,19 @@ class AnthropicCloudClient(LLMClient):
         if system_prompt is not None:
             create_kwargs["system"] = system_prompt
 
-        response = await self._client.messages.create(**create_kwargs)
+        response = await self._client.messages.create(
+            **create_kwargs, **_timeout_kwargs()
+        )
+        used = getattr(response, "usage", None)
+        _report_usage(
+            (getattr(used, "input_tokens", 0) or 0)
+            + (getattr(used, "output_tokens", 0) or 0)
+        )
         content = "".join(
             block.text for block in response.content if block.type == "text"
         )
         if not content:
-            raise RuntimeError(
+            raise EmptyReply(
                 f"Anthropic provider '{self._config.model}' returned empty content"
             )
         return content
@@ -204,12 +321,15 @@ class GenericOpenAICloudClient(LLMClient):
             "max_tokens": max_tokens,
             **kwargs,
         }
-        response = await self._http.post("/chat/completions", json=payload)
+        response = await self._http.post(
+            "/chat/completions", json=payload, **_timeout_kwargs()
+        )
         response.raise_for_status()
         data = response.json()
+        _report_usage((data.get("usage") or {}).get("total_tokens"))
         content = data["choices"][0]["message"].get("content")
         if not content:
-            raise RuntimeError(
+            raise EmptyReply(
                 f"Cloud LLM at {self._config.base_url} returned empty content"
             )
         return content
@@ -252,6 +372,7 @@ class LLMPool:
     Policy:
       - timeout -> 1 immediate retry against the same provider; if that also
         fails, 60s cooldown and fail over to the next provider.
+      - an answer with no words -> fail over, no cooldown (it is up).
       - HTTP 429/401/403, or any other error -> no retry, immediate 60s
         cooldown, fail over to the next provider.
       - every candidate currently in cooldown -> raise immediately rather
@@ -279,6 +400,19 @@ class LLMPool:
             for name, client, capabilities in entries
         ]
         self._cooldown_s = cooldown_s
+        # Told when a provider says "too many requests" (name, seconds) and what
+        # a finished request used (name, tokens): the capacity governor listens.
+        self.on_rate_limited: Callable[[str, float], None] | None = None
+        self.on_usage: Callable[[str, int], None] | None = None
+
+    @property
+    def first_name(self) -> str | None:
+        """The provider tried first when none is cooling down."""
+        now = time.monotonic()
+        return next(
+            (e.name for e in self._entries if e.is_cooled_down(now)),
+            self._entries[0].name if self._entries else None,
+        )
 
     @property
     def is_empty(self) -> bool:
@@ -313,12 +447,21 @@ class LLMPool:
         for index, entry in enumerate(candidates):
             try:
                 reply = await self._attempt(entry, messages, kwargs)
+                if self.on_usage is not None:
+                    self.on_usage(
+                        entry.name, estimate_message_tokens(messages, reply)
+                    )
                 return entry.name, reply
             except (
                 Exception
             ) as exc:  # noqa: BLE001 -- deliberately blanket, see policy above
                 last_error = exc
-                entry.cooldown_until = time.monotonic() + self._cooldown_s
+                if (
+                    asked := retry_after_s(exc)
+                ) is not None and self.on_rate_limited:
+                    self.on_rate_limited(entry.name, asked)
+                if not isinstance(exc, EmptyReply):
+                    entry.cooldown_until = time.monotonic() + self._cooldown_s
                 self._log_failover(entry, candidates, index, str(exc))
 
         raise RuntimeError(

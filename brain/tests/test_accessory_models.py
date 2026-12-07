@@ -1041,8 +1041,9 @@ def test_clip_processing_trims_loops_scales_and_blends():
     )  # ends where it started
     assert looped.hips[-1] == looped.hips[0]
 
-    calm, eager = scale_intensity(clip, 0.5, 0.8), scale_intensity(
-        clip, 1.4, 1.25
+    calm, eager = (
+        scale_intensity(clip, 0.5, 0.8),
+        scale_intensity(clip, 1.4, 1.25),
     )
     reach = lambda c: max(
         q_angle_deg(q, c.quats["upperarm_l"][0]) for q in c.quats["upperarm_l"]

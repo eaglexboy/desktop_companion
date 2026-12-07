@@ -1,0 +1,18 @@
+# Mexican Spanish: only what differs from es.toml.
+
+name = "Mexican Spanish"
+native_name = "español de México"
+priority = 11
+
+# What speakers of this language call languages, besides each `name`.
+[language_names]
+"español de méxico" = "es-mx"
+"español mexicano" = "es-mx"
+
+[messages]
+"greet.return.hey" = "¡Ey, ya regresaste!"
+"greet.return.ready" = "¡Buen{part_suffix}! Aquí ando para cuando quieras."
+
+[gendered_lines."greet.return.ready"]
+self_feminine = "¡Buen{part_suffix}! Aquí ando, lista cuando quieras."
+self_masculine = "¡Buen{part_suffix}! Aquí ando, listo cuando quieras."

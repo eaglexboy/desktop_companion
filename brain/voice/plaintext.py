@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import re
 from functools import partial
+from urllib.parse import urlsplit
 
 from brain.language import lookup_by_language
+from brain.locales import LOCALES, words
 
 _CODE_FENCE = re.compile(r"```[^\n]*\n?(.*?)```", re.DOTALL)
 _INLINE_CODE = re.compile(r"`([^`\n]*)`")
 _IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_BARE_URL = re.compile(r"https?://\S+")
+_BARE_URL = re.compile(r"https?://[^\s<>\"`]+")
+_HELD = re.compile("\x01(\\d+)\x01")
 # *single asterisks* are emphasis ("a *huge* fan"), a vocal cue the voice
 # should make ("*sigh*"), or a silent stage direction ("*antenna flickers*").
 # Neither TTS engine takes emotion or non-verbal tags (Pocket has no style
@@ -28,50 +31,19 @@ _SINGLE_STAR = re.compile(r"(?<![*\w])\*(?!\*)([^*\n]{1,200}?)\*(?![*\w])")
 
 
 def _cue_table(
-    rows: tuple[tuple[str, str], ...],
+    rows: list[list[str]],
 ) -> tuple[tuple[re.Pattern[str], str], ...]:
     return tuple((re.compile(p, re.IGNORECASE), sound) for p, sound in rows)
 
 
-_VOCAL_CUES_EN = _cue_table(
-    (
-        (r"\bsigh", "Ahhh..."),
-        (r"\bgasp", "Oh!"),
-        (r"\bgiggl|\btitter", "Hee hee."),
-        (r"\bchuckl|\bsnicker", "Heh heh."),
-        (r"\blaugh|\bcackl|\bguffaw", "Ha ha ha."),
-        (r"\bgroan|\bgrumbl|\bmutter|\bugh\b", "Ugh."),
-        (r"\bhum\b|\bhums\b|\bhumming|\bhmm|\bponder", "Hmm."),
-        (r"throat|\bcough|\bahem", "Ahem."),
-        (r"\byawn", "Yaaawn."),
-        (r"\bscoff|\bsnort|\bhmph", "Hmph."),
-        (r"\bsniff", "Sniff."),
-        (r"\bwhistl|\bwhew|\bphew", "Whew."),
-    )
-)
-_VOCAL_CUES = _VOCAL_CUES_EN
-
-# Spoken stand-ins per language (docs/ADR_MULTI_LANGUAGE_CHAT.md 2.5.6). The
-# model may write the cue word in either language, so each table also matches
-# the English word. A language with no table drops the cue rather than
-# speaking an English sound inside foreign speech. `es-mx` uses `es`.
-_VOCAL_CUES_ES = _cue_table(
-    (
-        (r"\bsuspir|\bsigh", "Ahhh..."),
-        (r"\bjadea|\bgasp|\bsorprend", "¡Oh!"),
-        (r"\bris(?:it|ill)|\bgiggl", "Ji ji."),
-        (r"\bcarcajea|\bríe|\brie\b|\bríen|\blaugh|\bchuckl", "Ja ja ja."),
-        (r"\bgru[ñn]e|\brefunfu|\bugh\b|\bgroan", "Ugh."),
-        (r"\btarare|\bmmm|\bhmm|\bpiensa|\bponder", "Mmm."),
-        (r"garganta|\btose|\btos\b|\bahem", "Ejem."),
-        (r"\bbosteza|\byawn", "Aaaah."),
-        (r"\bresopla|\bbufa|\bhmph", "Bah."),
-        (r"\bsilba|\bwhew|\bphew|\buf\b", "Uf."),
-    )
-)
+# Spoken stand-ins per language (docs/ADR_MULTI_LANGUAGE_CHAT.md 2.5.6), from
+# `[speech] cues`. The model may write the cue word in either language, so each
+# table also matches the English word. A language with no table drops the cue
+# rather than speaking an English sound inside foreign speech. `es-mx` uses `es`.
 VOCAL_CUES: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
-    "en": _VOCAL_CUES_EN,
-    "es": _VOCAL_CUES_ES,
+    tag: _cue_table(data["speech"]["cues"])
+    for tag, data in LOCALES.items()
+    if "cues" in data.get("speech", {})
 }
 
 
@@ -79,108 +51,17 @@ VOCAL_CUES: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
 # "*nodding*"). Only their INFLECTED forms count as an action: "*look* at
 # this" is emphasis on a base word, but "*looks*" can only be a stage
 # direction. Vocal cues ("*laughs*", "*sighs*") are caught earlier and become
-# sounds, so they are deliberately not here.
-_ACTION_VERBS = frozenset(
-    [
-        "smile",
-        "grin",
-        "nod",
-        "wink",
-        "wave",
-        "blush",
-        "beam",
-        "shrug",
-        "smirk",
-        "bow",
-        "pause",
-        "blink",
-        "tilt",
-        "lean",
-        "nuzzle",
-        "bounce",
-        "wiggle",
-        "twirl",
-        "clap",
-        "salute",
-        "step",
-        "turn",
-        "look",
-        "glance",
-        "stare",
-        "gaze",
-        "frown",
-        "pout",
-        "grimace",
-        "wince",
-        "shudder",
-        "shiver",
-        "tremble",
-        "fidget",
-        "squint",
-        "perk",
-        "flicker",
-        "glow",
-        "pulse",
-        "wag",
-        "point",
-        "gesture",
-        "hug",
-        "poke",
-        "nudge",
-        "tap",
-        "snap",
-        "spin",
-        "hop",
-        "jump",
-        "dance",
-        "sway",
-        "stretch",
-        "cheer",
-        "curtsy",
-        "kneel",
-        "sit",
-        "stand",
-        "rise",
-        "blink",
-        "bob",
-        "shake",
-        "lift",
-        "raise",
-        "lower",
-        "adjust",
-        "straighten",
-        "wring",
-        "clasp",
-        "fold",
-        "cross",
-        "uncross",
-        "rub",
-        "scratch",
-        "tug",
-        "fiddle",
-        "tinker",
-        "peek",
-        "peer",
-        "squeal",
-        "skip",
-        "wander",
-        "float",
-        "drift",
-        "settle",
-        "relax",
-        "stiffen",
-        "brighten",
-        "dim",
-        "sparkle",
-        "twinkle",
-        "light",
-    ]
-)
+# sounds, so they are deliberately not here. `action_verbs` are inflected by
+# the English rules below; `action_forms` are matched as written.
+_ACTION_VERBS = frozenset(words("speech", "action_verbs"))
+_ACTION_FORMS = frozenset(words("speech", "action_forms"))
 _ACTION_INFLECTIONS = ("s", "es", "ed", "d", "ing")
 
 
 def _is_silent_action(word: str) -> bool:
     word = word.lower()
+    if word in _ACTION_FORMS:
+        return True
     for suffix in _ACTION_INFLECTIONS:
         if len(word) <= len(suffix) + 1 or not word.endswith(suffix):
             continue
@@ -253,14 +134,47 @@ _SENTENCE_END = (".", "!", "?", ":", ";", ",")
 def _is_cue_like(inner: str) -> bool:
     """With no cue table for the language, a starred English cue word still must
     not be spoken: it is dropped. Other starred words are emphasis."""
-    return any(p.search(inner) for p, _ in _VOCAL_CUES_EN)
+    return any(p.search(inner) for p, _ in VOCAL_CUES["en"])
 
 
-def to_plain_speech(text: str, language: str = "en") -> str:
+def _split_url(url: str) -> tuple[str, str]:
+    """An address and the punctuation of the sentence that ran into it."""
+    end = len(url)
+    while end:
+        last = url[end - 1]
+        unopened = any(
+            last == shut and url[:end].count(shut) > url[:end].count(opened)
+            for opened, shut in (("(", ")"), ("[", "]"))
+        )
+        if last not in ".,;:!?…'*_" and not unopened:
+            break
+        end -= 1
+    return url[:end], url[end:]
+
+
+def _site(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").removeprefix("www.")
+    except ValueError:
+        return ""
+
+
+def to_plain_speech(
+    text: str, language: str = "en", *, keep_urls: bool = False
+) -> str:
+    """A web address becomes its site's name, which can be said; `keep_urls`
+    leaves it whole, for text that is only read."""
+    addresses: list[str] = []
+
+    def hold(match: re.Match[str]) -> str:
+        url, after = _split_url(match.group(0))
+        addresses.append(url if keep_urls else _site(url))
+        return f"\x01{len(addresses) - 1}\x01{after}"
+
     text = _CODE_FENCE.sub(lambda m: m.group(1), text)
     text = _IMAGE.sub("", text)
     text = _LINK.sub(r"\1", text)
-    text = _BARE_URL.sub("", text)
+    text = _BARE_URL.sub(hold, text)
     text = _INLINE_CODE.sub(r"\1", text)
     text = _SINGLE_STAR.sub(partial(_star_span, language=language), text)
     text = re.sub(r"[ \t]*\x00(?=[ \t]*[.,!?;:…])", "", text).replace(
@@ -286,4 +200,5 @@ def to_plain_speech(text: str, language: str = "en") -> str:
         if not line:
             continue
         pieces.append(line if line.endswith(_SENTENCE_END) else line + ".")
-    return " ".join(pieces).strip()
+    plain = " ".join(pieces).strip()
+    return _HELD.sub(lambda m: addresses[int(m.group(1))], plain)

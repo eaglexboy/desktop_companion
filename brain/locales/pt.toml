@@ -1,0 +1,16 @@
+# Portuguese.
+
+name = "Portuguese"
+native_name = "português"
+priority = 50
+grammatical_gender = true  # speakers and listeners are marked for gender
+codes = ["por"]
+
+# Telling this language apart in typed text.
+[identify]
+stopwords = [
+    "com", "como", "da", "de", "do", "e", "eu", "mas", "meu",
+    "muito", "na", "no", "não", "nós", "o", "obrigada", "obrigado", "olá", "os",
+    "para", "que", "seu", "sim", "sua", "são", "um", "uma", "você", "é",
+]
+accents = "ãõç"

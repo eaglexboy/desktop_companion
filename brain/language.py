@@ -17,49 +17,38 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
+from brain.locales import (
+    LOCALES,
+    alternation,
+    literal_alternation,
+    merged,
+)
+from brain.locales import (
+    words as locale_words,
+)
+
 _T = TypeVar("_T")
 
 DEFAULT_LANGUAGE = "en"
 AUTO = "auto"
 
 LANGUAGE_NAMES: dict[str, str] = {
-    "en": "English",
-    "es": "Spanish",
-    "es-mx": "Mexican Spanish",
-    "de": "German",
-    "fr": "French",
-    "it": "Italian",
-    "pt": "Portuguese",
-    "pt-br": "Brazilian Portuguese",
-    "ru": "Russian",
-    "ja": "Japanese",
-    "zh": "Chinese",
-    "ko": "Korean",
-    "ar": "Arabic",
-    "he": "Hebrew",
+    tag: data["name"] for tag, data in LOCALES.items()
 }
 
 _THREE_LETTER = {
-    "eng": "en",
-    "spa": "es",
-    "deu": "de",
-    "ger": "de",
-    "fra": "fr",
-    "fre": "fr",
-    "ita": "it",
-    "por": "pt",
-    "rus": "ru",
-    "jpn": "ja",
-    "zho": "zh",
-    "chi": "zh",
-    "kor": "ko",
-    "ara": "ar",
-    "heb": "he",
+    code: tag for tag, data in LOCALES.items() for code in data.get("codes", ())
 }
 _FULL_NAMES = {
     name.lower(): tag for tag, name in LANGUAGE_NAMES.items() if "-" not in tag
 }
-RTL_LANGUAGES = frozenset({"ar", "he", "fa", "ur"})
+# Languages that mark the gender of a speaker or listener (`es-mx` as `es`).
+GENDERED_LANGUAGES = frozenset(
+    tag for tag, data in LOCALES.items() if data.get("grammatical_gender")
+)
+RTL_LANGUAGES = frozenset(
+    tag for tag, data in LOCALES.items() if data.get("rtl")
+)
 
 _TAG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
 
@@ -113,20 +102,7 @@ def language_name(tag: str) -> str:
 
 
 NATIVE_NAMES: dict[str, str] = {
-    "en": "English",
-    "es": "español",
-    "es-mx": "español de México",
-    "de": "Deutsch",
-    "fr": "français",
-    "it": "italiano",
-    "pt": "português",
-    "pt-br": "português do Brasil",
-    "ru": "русский",
-    "ja": "日本語",
-    "zh": "中文",
-    "ko": "한국어",
-    "ar": "العربية",
-    "he": "עברית",
+    tag: data["native_name"] for tag, data in LOCALES.items()
 }
 
 
@@ -151,284 +127,43 @@ def lookup_by_language(table: dict[str, _T], tag: str) -> _T | None:
 Identification = list[tuple[str, float]]
 Identifier = Callable[[str], Identification]
 
-_SCRIPTS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("ja", re.compile(r"[぀-ヿ]")),  # kana: checked before Han
-    ("ko", re.compile(r"[가-힯ᄀ-ᇿ]")),
-    ("zh", re.compile(r"[一-鿿]")),
-    ("ar", re.compile(r"[؀-ۿ]")),
-    ("he", re.compile(r"[֐-׿]")),
-    ("ru", re.compile(r"[Ѐ-ӿ]")),
+# In priority order: Japanese kana is checked before Han.
+_SCRIPTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (tag, re.compile(data["script"]))
+    for tag, data in LOCALES.items()
+    if "script" in data
 )
 
 # Small stop-word lists: enough to tell the Latin-script languages apart on a
 # sentence, free of network calls and dependencies. A better detector can be
 # plugged in through `LanguageResolver(identify=...)`.
 _STOPWORDS: dict[str, frozenset[str]] = {
-    "en": frozenset(
-        [
-            "the",
-            "and",
-            "is",
-            "are",
-            "you",
-            "your",
-            "what",
-            "how",
-            "this",
-            "that",
-            "with",
-            "for",
-            "have",
-            "not",
-            "do",
-            "does",
-            "it",
-            "i",
-            "me",
-            "my",
-            "we",
-            "can",
-            "will",
-            "would",
-            "to",
-            "of",
-            "in",
-            "on",
-            "at",
-            "was",
-            "be",
-            "but",
-            "just",
-            "please",
-            "hello",
-            "hi",
-            "thanks",
-        ]
-    ),
-    "es": frozenset(
-        [
-            "el",
-            "la",
-            "los",
-            "las",
-            "un",
-            "una",
-            "unos",
-            "y",
-            "es",
-            "son",
-            "tu",
-            "tus",
-            "que",
-            "qué",
-            "cómo",
-            "como",
-            "esto",
-            "eso",
-            "con",
-            "para",
-            "por",
-            "no",
-            "sí",
-            "si",
-            "yo",
-            "me",
-            "mi",
-            "mis",
-            "nos",
-            "puedes",
-            "puedo",
-            "quiero",
-            "pero",
-            "muy",
-            "bien",
-            "hola",
-            "gracias",
-            "está",
-            "estás",
-            "estoy",
-            "de",
-            "en",
-            "del",
-            "al",
-            "se",
-            "lo",
-            "le",
-            "te",
-            "ya",
-            "más",
-            "porque",
-            "cuál",
-            "dónde",
-            "cuándo",
-            "órale",
-            "ándale",
-            "ahorita",
-            "güey",
-            "chido",
-            "padre",
-            "mande",
-        ]
-    ),
-    "de": frozenset(
-        [
-            "der",
-            "die",
-            "das",
-            "und",
-            "ist",
-            "sind",
-            "du",
-            "dein",
-            "was",
-            "wie",
-            "ich",
-            "mir",
-            "mein",
-            "wir",
-            "nicht",
-            "mit",
-            "für",
-            "ein",
-            "eine",
-            "einen",
-            "aber",
-            "sehr",
-            "bitte",
-            "danke",
-            "hallo",
-            "ja",
-            "nein",
-            "auf",
-            "zu",
-            "von",
-            "den",
-            "dem",
-        ]
-    ),
-    "fr": frozenset(
-        [
-            "le",
-            "la",
-            "les",
-            "un",
-            "une",
-            "des",
-            "et",
-            "est",
-            "sont",
-            "tu",
-            "ton",
-            "ta",
-            "que",
-            "quoi",
-            "comment",
-            "je",
-            "me",
-            "mon",
-            "nous",
-            "pas",
-            "avec",
-            "pour",
-            "mais",
-            "très",
-            "bonjour",
-            "merci",
-            "oui",
-            "non",
-            "dans",
-            "de",
-            "du",
-            "au",
-            "vous",
-            "votre",
-        ]
-    ),
-    "it": frozenset(
-        [
-            "il",
-            "lo",
-            "la",
-            "gli",
-            "le",
-            "un",
-            "una",
-            "e",
-            "è",
-            "sono",
-            "tu",
-            "tuo",
-            "che",
-            "cosa",
-            "come",
-            "io",
-            "mi",
-            "mio",
-            "noi",
-            "non",
-            "con",
-            "per",
-            "ma",
-            "molto",
-            "ciao",
-            "grazie",
-            "sì",
-            "no",
-            "di",
-            "del",
-            "nel",
-        ]
-    ),
-    "pt": frozenset(
-        [
-            "o",
-            "a",
-            "os",
-            "as",
-            "um",
-            "uma",
-            "e",
-            "é",
-            "são",
-            "você",
-            "seu",
-            "sua",
-            "que",
-            "como",
-            "eu",
-            "meu",
-            "nós",
-            "não",
-            "com",
-            "para",
-            "mas",
-            "muito",
-            "olá",
-            "obrigado",
-            "obrigada",
-            "sim",
-            "de",
-            "do",
-            "da",
-            "no",
-            "na",
-        ]
-    ),
+    tag: frozenset(data["identify"]["stopwords"])
+    for tag, data in LOCALES.items()
+    if "identify" in data
 }
 _ACCENT_HINTS = {
-    "es": "ñ¿¡áéíóú",
-    "de": "äöüß",
-    "fr": "çèêëîôûœ",
-    "pt": "ãõç",
-    "it": "àèìòù",
+    tag: data["identify"]["accents"]
+    for tag, data in LOCALES.items()
+    if "accents" in data.get("identify", {})
 }
 _WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+# Addresses and file names are not written in a language: the "com" of a web
+# address is a Portuguese word, and must not count as one.
+_NOT_PROSE = re.compile(
+    r"(?:https?://|www\.)\S+"
+    r"|\S+@\S+\.\w+"
+    r"|(?<!\S)~?/\S+"
+    r"|\b[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|lan|local|md|txt|py|json|pdf|csv|html)\b\S*",
+    re.IGNORECASE,
+)
 
 
 def identify_text(text: str) -> Identification:
     """The built-in `identify(text) -> [(language, confidence)]`. Best first;
     empty when the text carries no signal (digits, emoji, one ambiguous word).
     """
+    text = _NOT_PROSE.sub(" ", text)
     letters = [c for c in text if unicodedata.category(c).startswith("L")]
     if not letters:
         return []
@@ -473,7 +208,9 @@ class LanguageResolver:
     messages. The current language only changes when another language's score
     overtakes it by `margin`, so "ok" or "si" continues the established one.
     A pin (explicit user instruction) wins outright and is stored by the
-    caller; this class only holds the detection state."""
+    caller; this class only holds the detection state. With `known` (the
+    languages the user enabled), detection switches only among those and the
+    default."""
 
     def __init__(
         self,
@@ -488,7 +225,13 @@ class LanguageResolver:
     ) -> None:
         self._known = [n for k in known if (n := normalize_language(k))]
         self.default = normalize_language(default) or DEFAULT_LANGUAGE
-        self.current = normalize_language(initial) or self.default
+        self._families = (
+            {primary_language(k) for k in (*self._known, self.default)}
+            if self._known
+            else set()
+        )
+        started = normalize_language(initial) or self.default
+        self.current = started if self._detectable(started) else self.default
         self._window: deque[_Observation] = deque(maxlen=max(1, window))
         self._margin = margin
         self._decay = decay
@@ -519,10 +262,14 @@ class LanguageResolver:
             for tag, conf in result:
                 # Detector tags are plain; keep the current regional variant.
                 scores[tag] = scores.get(tag, 0.0) + conf
+        scores = {t: s for t, s in scores.items() if self._detectable(t)}
         if scores:
             self._window.append(_Observation(scores))
         self.current = self._decide(scores)
         return self.current
+
+    def _detectable(self, tag: str) -> bool:
+        return not self._families or primary_language(tag) in self._families
 
     def _totals(self) -> dict[str, float]:
         totals: dict[str, float] = {}
@@ -576,10 +323,14 @@ class TurnLanguage:
 
     PIN_KEY = "language_pin"
     LAST_KEY = "last_language"
+    USER_GENDER_KEY = "user_gender"  # about the user: kept whoever is speaking
 
     def __init__(self, config, store, emit: Callable[..., None] | None = None):
         self._store = store
         self._emit = emit or (lambda *a, **k: None)
+        # told when the language of the screen's own text changes
+        self.on_interface_change: Callable[[], None] | None = None
+        self._interface: str | None = None
         self._character = (
             None  # the active personality's own levels, if it has any
         )
@@ -603,6 +354,17 @@ class TurnLanguage:
             known=config.enabled,
             initial=keep,
         )
+        self._interface_changed()
+
+    def interface(self) -> str:
+        """The language of text on screen: the pin, else the home language."""
+        return self.pin or self.default
+
+    def _interface_changed(self) -> None:
+        current = self.interface()
+        previous, self._interface = self._interface, current
+        if previous not in (None, current) and self.on_interface_change:
+            self.on_interface_change()
 
     def set_character(self, levels) -> None:
         """The active personality's own language levels (None for none): what it sets replaces
@@ -623,7 +385,28 @@ class TurnLanguage:
         self._store.set_agent_state(self.PIN_KEY, tag)
         if tag:
             self._set_current(tag)
+        self._interface_changed()
         return tag
+
+    @property
+    def user_gender(self) -> str:
+        """Neutral until the user has said."""
+        return self._store.get_agent_state(self.USER_GENDER_KEY) or "neutral"
+
+    def set_user_gender(self, value: str) -> None:
+        if value not in GENDERS:
+            raise ValueError(f"not one of {', '.join(GENDERS)}: {value!r}")
+        self._store.set_agent_state(self.USER_GENDER_KEY, value)
+
+    def note_user_gender(self, text: str) -> None:
+        """Keeps what a message plainly says about the user's own gender, so
+        the reply to that very message can already use it."""
+        if said := detect_user_gender(text):
+            self.set_user_gender(said)
+
+    def genders(self) -> tuple[str, str]:
+        """The companion's gender and the user's."""
+        return self.profile.gender, self.user_gender
 
     def stt_hint(self) -> str | None:
         """The language to tell a recognizer: only a pin is a hint."""
@@ -648,7 +431,10 @@ class TurnLanguage:
             primary_language(t)
             for t in (self.resolver.default, *self.resolver._known)
         }
-        return self.profile.prompt_notes(language, message, known)
+        return [
+            *self.profile.prompt_notes(language, message, known),
+            *gender_notes(language, *self.genders()),
+        ]
 
     def reply_reminder(self, language: str, message: str) -> str:
         """A short line for the end of the user's turn when the message mixes
@@ -712,6 +498,8 @@ def with_character(config, levels):
         }
     if levels.code_switching is not None:
         update["code_switching"] = levels.code_switching
+    if levels.gender:
+        update["gender"] = levels.gender
     if not update:
         return config
     return config.model_copy(update={"profile": own.model_copy(update=update)})
@@ -726,6 +514,7 @@ class LanguageProfile:
         self._fluency = config.profile.fluency
         self._by_language = dict(config.profile.fluency_by_language)
         self.voice_languages = list(config.profile.voice_languages)
+        self.gender = config.profile.gender
         self._threshold = config.native_threshold
         self._floor = config.wording_floor
         profile_cs = config.profile.code_switching
@@ -743,6 +532,7 @@ class LanguageProfile:
             "wording_floor": self._floor,
             "code_switching": self.code_switching,
             "voice_languages": list(self.voice_languages),
+            "gender": self.gender,
         }
 
     def is_home(self, language: str) -> bool:
@@ -820,8 +610,73 @@ class LanguageProfile:
         return notes
 
 
+# --- grammatical gender -------------------------------------------------------
+
+GENDERS = ("neutral", "feminine", "masculine")
+
+
+def gender_notes(language: str, own: str, user: str) -> list[str]:
+    """English prompt lines on gender, only for a language that marks one."""
+    if primary_language(language) not in GENDERED_LANGUAGES:
+        return []
+    name = language_name(language)
+    mine = (
+        f"In {name}, never use a gendered form about yourself; word the sentence so none is needed."
+        if own == "neutral"
+        else f"In {name}, always use {own} grammatical forms about yourself."
+    )
+    theirs = (
+        f"The user's gender is not to be assumed: in {name}, word what you say to or about them so that "
+        "no gendered form is needed."
+        if user == "neutral"
+        else f"The user is {user}: in {name}, use {user} grammatical forms for them."
+    )
+    return [mine, theirs]
+
+
+def _gender_pattern(statement: str) -> str:
+    leads = alternation("user_gender", "leads")
+    tails = alternation("user_gender", "tails")
+    return (
+        rf"(?:^|[,:])\s*(?:(?:{leads})\b[\s,]*)*(?:{statement})"
+        rf"(?=\s*(?:$|[.!,;]|(?:{tails})\b))"
+    )
+
+
+_USER_GENDER = {
+    gender: tuple(
+        re.compile(_gender_pattern(p))
+        for p in locale_words("user_gender", gender)
+    )
+    for gender in GENDERS
+}
+_GENDER_MENTIONS = frozenset(locale_words("user_gender", "mentions"))
+
+
+def detect_user_gender(text: str) -> str | None:
+    """The gender a message plainly states as the user's own, or None. A
+    question, quoted words and two different statements all say nothing."""
+    unquoted = re.sub(r'"[^"\n]*"|“[^”]*”|«[^»]*»', " ", text.casefold())
+    found = {
+        gender
+        for sentence in re.split(r"(?<=[.!?;\n])", unquoted.replace("’", "'"))
+        if "?" not in sentence
+        for gender, patterns in _USER_GENDER.items()
+        if any(p.search(sentence.strip()) for p in patterns)
+    }
+    return found.pop() if len(found) == 1 else None
+
+
+def mentions_gender(text: str) -> bool:
+    """Whether a message is about gender or pronouns at all."""
+    return bool(_GENDER_MENTIONS & set(re.findall(r"[^\W_]+", text.casefold())))
+
+
 _CLAUSE_SPLIT = re.compile(
-    r"(?<=[,;:—–])\s+|\s+(?=(?:but|and|y|pero|aber|mais)\s)", re.IGNORECASE
+    r"(?<=[,;:—–])\s+|\s+(?=(?:"
+    + alternation("speech", "clause_words")
+    + r")\s)",
+    re.IGNORECASE,
 )
 _SENT_SPLIT = re.compile(r"(?<=[.!?。！？])\s+")
 
@@ -913,55 +768,15 @@ _REQUEST_NAMES = {
         for tag, name in LANGUAGE_NAMES.items()
         if "-" not in tag
     },
-    "mexican spanish": "es-mx",
-    "spanish (mexico)": "es-mx",
-    "inglés": "en",
-    "ingles": "en",
-    "español": "es",
-    "espanol": "es",
-    "castellano": "es",
-    "alemán": "de",
-    "aleman": "de",
-    "deutsch": "de",
-    "francés": "fr",
-    "frances": "fr",
-    "italiano": "it",
-    "portugués": "pt",
-    "portugues": "pt",
-    "ruso": "ru",
-    "japonés": "ja",
-    "japones": "ja",
-    "chino": "zh",
-    "coreano": "ko",
-    "árabe": "ar",
-    "arabe": "ar",
-    "hebreo": "he",
-    "español de méxico": "es-mx",
-    "español mexicano": "es-mx",
+    **merged("language_names"),
 }
-_NAME_ALT = "|".join(
-    sorted((re.escape(n) for n in _REQUEST_NAMES), key=len, reverse=True)
+_NAME_GROUP = f"(?P<language>{literal_alternation(_REQUEST_NAMES)})"
+_PIN_PATTERNS = tuple(
+    re.compile(pattern.replace("{language}", _NAME_GROUP))
+    for pattern in locale_words("language_request", "pin")
 )
-_PIN_PATTERNS = (
-    re.compile(
-        rf"\b(?:talk|speak|reply|respond|answer|write|chat)\s+(?:to me\s+|with me\s+)?in\s+({_NAME_ALT})\b"
-    ),
-    re.compile(
-        rf"\b(?:from now on|always|only)\b[^.!?]{{0,30}}\bin\s+({_NAME_ALT})\b"
-    ),
-    re.compile(rf"\blet'?s\s+(?:talk|speak|chat)\s+in\s+({_NAME_ALT})\b"),
-    re.compile(
-        rf"\b(?:h[aá]bla(?:me)?|hablemos|responde(?:me)?|cont[eé]stame|escr[ií]beme)\s+en\s+({_NAME_ALT})\b"
-    ),
-)
-_AUTO_PATTERNS = (
-    re.compile(
-        r"\b(?:detect|follow|match)\b[^.!?]{0,30}\b(?:my|the)?\s*language\b"
-    ),
-    re.compile(r"\blanguage\b[^.!?]{0,20}\bauto(?:matic(?:ally)?)?\b"),
-    re.compile(r"\bauto(?:matic(?:ally)?)?\b[^.!?]{0,20}\blanguage\b"),
-    re.compile(r"\b(?:detecta|sigue)\b[^.!?]{0,30}\bidioma\b"),
-    re.compile(r"\bidioma\b[^.!?]{0,20}\bautom[aá]tic"),
+_AUTO_PATTERNS = tuple(
+    map(re.compile, locale_words("language_request", "auto"))
 )
 
 
@@ -975,5 +790,5 @@ def detect_language_request(text: str) -> str | None:
     for pattern in _PIN_PATTERNS:
         match = pattern.search(lowered)
         if match:
-            return _REQUEST_NAMES[match.group(1)]
+            return _REQUEST_NAMES[match["language"]]
     return None

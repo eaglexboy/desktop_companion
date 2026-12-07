@@ -136,8 +136,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("ids", nargs="*", type=int)
     args = ap.parse_args(argv)
 
-    from brain.config import MOOD_NAMES, TRAIT_NAMES, load_settings
+    from brain.config import (
+        MOOD_NAMES,
+        TRAIT_NAMES,
+        load_service_environment,
+        load_settings,
+    )
 
+    load_service_environment()
     settings = load_settings()
     store = PersonalityStore(
         settings.personality_db_path,

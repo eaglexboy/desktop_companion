@@ -437,7 +437,6 @@ def main() -> None:
             imported["has_legs"],
         )
         viseme_keys = imported["viseme_keys"]
-        has_face_requested = has_face
         if (
             has_face
             and not viseme_keys
@@ -557,7 +556,9 @@ def main() -> None:
         bake_morphological_proportions(body, proportions)
 
         face_map = _face_sidecar(resolution["path"])
-        if face_map is not None and has_face_requested and not viseme_keys:
+        # A face map is the model's face: it is drawn whatever the spec asks, since a look
+        # saved as faceless would otherwise leave the model with no mouth.
+        if face_map is not None and not viseme_keys:
             lo, hi = imported[
                 "body_bounds"
             ]  # not "bounds": an outfit worn over it (a hood) changes those

@@ -18,7 +18,7 @@ The project is built as a reusable, modular system where all machine-specific pa
 
 * **Remote Model Processing (Proposed, not implemented):** Running the Blender jobs (look builds, thumbnails, model conversion, library retargeting) on a separate worker machine, for setups that split the companion, the model work and the LLM across hosts, is proposed in [ADR_REMOTE_MODEL_PROCESSING.md](ADR_REMOTE_MODEL_PROCESSING.md).
 
-* **Skills & Sub-Agent Orchestration (V2+ Roadmap):** Deterministic script DAG execution and cognitive multi-turn sub-agents governed by the Inference Capacity Governor (ICG) are detailed in [ADR_SKILLS_AND_AGENT_ORCHESTRATION.md](ADR_SKILLS_AND_AGENT_ORCHESTRATION.md).
+* **Skills & Sub-Agent Orchestration:** Sandboxed skills, multi-turn agents and plans of tasks, governed by the Inference Capacity Governor (ICG) are detailed in [ADR_SKILLS_AND_AGENT_ORCHESTRATION.md](ADR_SKILLS_AND_AGENT_ORCHESTRATION.md).
 
 * **Configuration Interface:** `$XDG_CONFIG_HOME/deskmate/config.toml` is the source of truth, hot-reloaded without downtime when it is edited by hand. The Admin app's Settings page is a graphical alternative to hand editing (validated writes that keep comments and layout, see `brain/config_editor.py`); the Language page keeps the character's language settings in the deploy directory instead ([ADR_MULTI_LANGUAGE_CHAT.md](ADR_MULTI_LANGUAGE_CHAT.md)).
 * **Resource Monitoring:** The Admin app charts memory, threads, open files, CPU and GPU use over time (the Resources page, and current values with a trend on the Overview), but measures nothing itself: every machine to chart, the Admin app's own included, runs a small sidecar that reads its own processes in whatever way its OS needs and serves them over HTTP, one token per client. That keeps the capability the same on every OS, and a machine nobody has covered only needs a sidecar that speaks the contract. Which processes to follow, and which sidecars to ask, is configuration, never code ([SPEC_RESOURCE_SIDECAR.md](SPEC_RESOURCE_SIDECAR.md)).
@@ -191,6 +191,9 @@ The system requires the following external binaries discoverable on `PATH` or co
 | **Piper TTS** | Fast, local offline speech synthesis (`piper` CLI). | $\ge 1.2.0$ |
 | **Rhubarb Lip Sync** | Audio-to-phoneme waveform analysis invoked headlessly by `lipsync.py` (`rhubarb` CLI). | $\ge 1.13.0$ |
 | **Bubblewrap** | Unprivileged Linux sandbox isolation for Track 1 script tasks and skills (`bwrap` CLI). | $\ge 0.8.0$ (standard Linux desktop package) |
+| **slirp4netns** | Gives a sandboxed skill that was granted network access its own, isolated network, without privileges. | Tested with 1.3.3; no minimum established |
+| **strace** | Records the files a sandboxed skill uses and the programs it starts, for the skill audit log. | Tested with 6.19; needs `--seccomp-bpf` and `--kill-on-exit` |
+| **systemd (user manager)** | Shared memory, CPU and process limits for sandboxed skills. | Linux desktop baseline (tested with 259) |
 
 ## Technical Specifications & Interfaces
 
@@ -227,6 +230,7 @@ The system requires the following external binaries discoverable on `PATH` or co
 * Hooks KWin workspace signals (`windowActivated`, `frameGeometryChanged`, `screensChanged`).
 * Debounces geometry dispatches by 100ms and explicitly ignores the overlay's own window (`resourceClass !== "deskmate-overlay"`).
 * Dispatches active window bounding boxes and monitor geometries over session D-Bus (`org.deskmate.Presence`).
+* [ADR_ACTIVE_WINDOW_READING.md](ADR_ACTIVE_WINDOW_READING.md)): the same call will also carry the active window's application id, title and process id, which the brain keeps in memory only (never logged or shown), so the companion can read "the window I'm working on" when asked; each platform's adapter gains `active_window()` and `capture(window)`.
 
 ## Configuration Architecture (`config.toml`)
 

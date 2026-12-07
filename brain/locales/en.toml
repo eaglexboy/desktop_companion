@@ -1,0 +1,414 @@
+# English: the source of truth and the fallback. See README.md.
+
+name = "English"
+native_name = "English"
+# Order in which languages are tried and ties are broken.
+priority = 0
+codes = ["eng"]
+
+# What speakers of this language call languages, besides each `name`.
+[language_names]
+"mexican spanish" = "es-mx"
+"spanish (mexico)" = "es-mx"
+
+# Telling this language apart in typed text.
+[identify]
+stopwords = [
+    "and", "are", "at", "be", "but", "can", "do", "does", "for", "have",
+    "hello", "hi", "how", "i", "in", "is", "it", "just", "me", "my", "not",
+    "of", "on", "please", "thanks", "that", "the", "this", "to", "was", "we",
+    "what", "will", "with", "would", "you", "your",
+]
+
+[messages]
+"greet.return.welcome" = "Welcome back! Good {part}."
+"greet.return.hey" = "Hey, you're back!"
+"greet.return.ready" = "Good {part}! Ready when you are."
+"greet.reveal" = "Welcome back! While you were away, I decided to try out a new look. What do you think?"
+
+"personality.loaded" = "Hi, I'm {name}."
+
+"part.morning" = "morning"
+"part.afternoon" = "afternoon"
+"part.evening" = "evening"
+
+"lang.accented" = "I don't have a native voice for {language} yet, so I'll speak it with an accent."
+"lang.no_voice" = "I can read and write {language}, but I don't have a voice for it yet."
+"lang.pinned" = "Okay, I'll talk to you in {language} from now on."
+"lang.auto" = "Okay, I'll follow whichever language you use."
+"lang.unknown" = "I don't know a language called {value!r}."
+"lang.current" = "Talking in {language}; pinned: {pinned}."
+
+"stt.english_only" = "My speech recognition is English-only, so I can't understand {language} by voice yet. You can still type to me."
+
+"transcribe.heading" = "Here's what {file} says: {text}"
+"transcribe.saved" = "I've written down {file}. The transcript is saved next to it as {saved}."
+"transcribe.unsaved" = "I've written down {file}, but I couldn't save the transcript next to it."
+"transcribe.empty" = "I didn't hear any speech in {file}."
+"transcribe.failed" = "I couldn't transcribe {file}."
+"transcribe.missing" = "I can't find an audio file at {file}. Give me its full path."
+
+"permission.type_or_click" = "I can't take that answer by voice. Click a button on the question, or type your answer."
+"permission.always_not_offered" = "Always allow isn't offered for this one. Type allow once, or no."
+"permission.forgot" = "Okay, I forgot what you had always allowed {skill} ({count})."
+"permission.forgot_all" = "Okay, I forgot everything you had always allowed, for every skill ({count})."
+"permission.nothing_saved" = "I have nothing like that saved for {skill}."
+"permission.nothing_saved_any" = "I have no saved permissions like that."
+
+"task.busy" = "Give me just a second, still finishing this up..."
+"task.done" = "All done. {summary}"
+"task.finished" = "Finished: {ask}."
+"task.file" = "I saved it in {path}."
+"task.file_aloud" = "I saved it to a file; where it is, is on the screen."
+"task.file_offer" = "The full answer is in {path}. Should I open it for you?"
+"task.file_offer_aloud" = "I saved the full answer to a file. Should I open it for you?"
+"task.opening" = "Opening it now."
+"task.not_opened" = "Okay, I'll leave it there."
+"task.open_failed" = "I couldn't open it."
+"task.failed" = "I couldn't finish that task: {error}"
+"task.started" = "On it. I'll tell you when it's done."
+"task.stopped" = "Okay, I stopped. I'm back."
+"task.not_started" = "I couldn't start that task: {error}"
+"task.milestone" = "Part of the job is done: {what}. {done} of {total} so far."
+"task.plan_eta" = "That is a bigger job; I expect it to take about {how_long}."
+
+# Whole messages that answer a question. `allow_once`, `always_allow` and
+# `deny` answer a permission question; `yes` and `no` answer "open it?".
+
+"look.not_locked" = "My look isn't locked, I can change it whenever you ask."
+"look.unlocked" = "Okay, I'm free to change my look again."
+"look.no_generated" = "I don't have a generated look to go back to yet. Tell me I can change my look and I'll design one."
+"look.rebuilding" = "Rebuilding my look. Give me a minute."
+"look.accessories_only" = "I can add or remove accessories, but I'm keeping my body and clothes. Tell me I can change my look if you want more than that."
+"look.rewearing" = "I'm already wearing the {name} model, so I'm building it again. Give me a minute."
+"look.switching" = "Switching to {name}. Give me a minute to change."
+"look.kept" = "I'm keeping this look for now. Tell me I can change my look and I will."
+"look.locked" = "I'm keeping this look, it took a lot of work to get right. Tell me I can change my look and I will, or ask me to go back to a generated one."
+"look.on_it" = "I like that idea. Let me put something together..."
+"look.no_previous" = "There's no previous look for me to revert to yet."
+"look.too_far" = "I can't revert that far back -- that look isn't kept around anymore."
+"look.reverted_previous" = "Done -- back to how I looked before: {look}."
+"look.no_version" = "I don't have a look numbered {version}."
+"look.already_version" = "I already look like version {version}."
+"look.reverted_version" = "Done -- back to version {version}: {look}."
+"look.rebuilding_version" = "Version {version} isn't kept around, but I remember how it went. Let me put it back together..."
+"look.progress.designing" = "Designing a new look..."
+"look.progress.building" = "Building the 3D model..."
+"look.progress.done" = "New look ready!"
+"look.progress.staged" = "New look built, revealing it when you're back"
+"look.progress.failed" = "Couldn't change my look"
+"look.progress.unchanged" = "I already look like that"
+"look.error.no_parts" = "I don't have the parts to build that yet"
+"look.error.no_design" = "couldn't come up with a valid design"
+
+"ask.task.title" = "Allow this for the task you just asked for?"
+"ask.task.no_network" = "No network access"
+"ask.task.only" = "For this task only"
+"ask.access.title" = "Allow the skill {skill} to:"
+"ask.may.internet" = "Use the internet (any site)"
+"ask.may.local_network" = "Reach other devices on your local network"
+"ask.may.vetted" = "Vetted by you: it may be offered 'Always allow'"
+"ask.may.step_program" = "Run {program} in a step of any skill's task without asking (no network, nothing changed)"
+"ask.may.use_folder" = "Use the files in the folder {path} to run the command (it cannot change it)"
+"ask.may.use_program" = "Use the program {path} to run the command (it cannot change it)"
+"ask.may.read_folder" = "Read everything in the folder {path}"
+"ask.may.read_file" = "Read the file {path}"
+"ask.may.change_folder" = "Read and change everything in the folder {path}"
+"ask.may.change_file" = "Read and change the file {path}"
+"ask.step.title" = "Allow this step of the task?"
+"ask.step.task" = "Task: {goal}"
+"ask.step.step" = "Step: {tool} ({needs})"
+"ask.step.always" = "\"Always allow\" stops asking for {programs}, for any skill, when a step has no network and changes nothing of yours"
+"ask.dedicate.title" = "Dedicate the companion to this task?"
+"ask.dedicate.busy" = "There is no spare capacity, so I could not talk to you until it is finished."
+"ask.dedicate.stop" = "Say stop, or press Stop on the status page, to take me back."
+"ask.plan.title" = "Allow this plan?"
+"ask.plan.summary" = "Plan: {summary}"
+"ask.reason.irreversible" = "irreversible or credentials"
+"ask.reason.writes_outside" = "writes outside the task's own folder"
+"ask.reason.acts" = "it writes, runs commands or uses the network"
+"ask.reason.most_turns" = "the plan uses most of the turns it was given"
+"ask.reason.reviewer" = "the reviewer asked for more care"
+"ask.memory.title" = "{skill} needs more memory"
+"ask.memory.using" = "It is using {used} and is paused."
+"ask.memory.raise" = "Raise the limit for all running skills from {cap} to {new_cap}, until it finishes."
+"ask.memory.deny" = "Deny stops it."
+"ask.test.title" = "Test question (nothing is granted)"
+
+"task.plan_progress" = "{done} of {total} tasks finished"
+
+"overlay.prompt.deny" = "Deny"
+"overlay.prompt.allow_once" = "Allow once"
+"overlay.prompt.always_allow" = "Always allow"
+"overlay.prompt.scroll" = "Scroll to see the rest."
+"overlay.prompt.answer" = "Click, or type yes or no."
+"overlay.prompt.waiting" = "{count} more waiting."
+"overlay.input.placeholder" = "Say something..."
+"overlay.input.talk" = "PTT"
+"overlay.tray.name" = "Deskmate companion"
+"overlay.tray.working" = "Deskmate companion: working on a task"
+"overlay.tray.working_plan" = "Deskmate companion: working on a task ({percent}% of the plan)"
+"overlay.tray.show" = "Show companion"
+"overlay.tray.talk" = "Talk to companion…"
+"overlay.tray.close_input" = "Close input"
+"overlay.tray.stop" = "Stop the task ({task})"
+"overlay.tray.stop_plan" = "Stop the task ({task}, plan {percent}%)"
+"overlay.tray.some_task" = "working"
+"overlay.tray.stop_all" = "Stop all tasks ({count})"
+"overlay.tray.quit" = "Quit"
+
+[answers]
+allow_once = [
+    "allow", "allow it", "allow once", "approve", "yes", "yes allow",
+    "yes allow once",
+]
+always_allow = ["allow always", "always", "always allow", "yes always"]
+deny = ["deny", "deny it", "do not allow", "don't allow", "dont allow", "no"]
+yes = [
+    "ok", "okay", "open it", "please do", "please open it", "sure", "yeah",
+    "yep", "yes", "yes open it", "yes please",
+]
+no = ["don't", "dont", "no", "no thank you", "no thanks", "nope", "not now"]
+
+# "Stop" while a task runs: [leads] verb [tails]. Regex fragments.
+[stop]
+leads = ["ok(?:ay)?", "please", "pls", "hey"]
+verbs = [
+    "stop", "cancel", "abort", "halt", "enough", 'never\s*mind', "nevermind",
+    "quit",
+]
+tails = [
+    "it", "that", "this", 'that\s+task', 'the\s+task', 'the\s+job',
+    "everything", "now", "please", "pls",
+]
+
+# A message asking for a transcript.
+[transcribe]
+asks = ['\btranscri[bp]']
+
+# Instructions to change the conversation language, matched in lower case.
+# {language} stands for any language's name.
+[language_request]
+pin = [
+    '\b(?:talk|speak|reply|respond|answer|write|chat)\s+(?:to me\s+|with me\s+)?in\s+{language}\b',
+    '\b(?:from now on|always|only)\b[^.!?]{0,30}\bin\s+{language}\b',
+    '''\blet'?s\s+(?:talk|speak|chat)\s+in\s+{language}\b''',
+]
+auto = [
+    '\b(?:detect|follow|match)\b[^.!?]{0,30}\b(?:my|the)?\s*language\b',
+    '\blanguage\b[^.!?]{0,20}\bauto(?:matic(?:ally)?)?\b',
+    '\bauto(?:matic(?:ally)?)?\b[^.!?]{0,20}\blanguage\b',
+]
+
+# Permission given in advance inside a request. These widen what a task may
+# do, so err towards matching too little, and always give `negation`.
+# `folders` maps a spoken name to DOCUMENTS, DOWNLOAD, DESKTOP, PICTURES,
+# MUSIC or VIDEOS.
+[advance]
+permission = [
+    'you\s+(?:can|may|could)',
+    '''you(?:'re|\s+are)\s+(?:allowed|welcome|free)\s+to''',
+    'you\s+have\s+(?:my\s+)?permission',
+    '''i(?:'m|\s+am)?\s+(?:allow(?:ing)?|authori[sz](?:e|ing)|giv(?:e|ing)\s+you\s+permission)''',
+    'feel\s+free\s+to',
+    'go\s+ahead\s+and',
+    '''(?:it'?s|it\s+is|that'?s|that\s+is)\s+(?:ok|okay|fine|alright|all\s+right)''',
+    '(?:ok|okay|fine)\s+(?:to|if\s+you)',
+]
+asking_lead = ["if", "whether", "unless", "when", "think", "know"]
+asking_if = ["if"]
+asking_you = ['you\s+(?:can|may|could)']
+harmless = [
+    'without\s+(?:having\s+to\s+)?ask(?:ing)?(?:\s+me)?',
+    'no\s+need\s+to\s+ask',
+]
+negation = ['\b(?:not|never|without|cannot|no)\b', '''n't\b''', '\bdont\b']
+internet_verbs = [
+    "search(?:ing)?",
+    "brows(?:e|ing)",
+    "us(?:e|ing)",
+    "access(?:ing)?",
+    "look(?:ing)?",
+    "check(?:ing)?",
+    'go(?:ing)?\s+(?:on|to)',
+    "fetch(?:ing)?",
+    "download(?:ing)?",
+]
+internet_nouns = ["web", "internet", "online"]
+internet = ['\bgo(?:ing)?\s+online\b', '\b(?:web|internet)\s+access\b']
+local_network = ['\b(?:local|home)\s+network\b', '\blan\b']
+write_verbs = [
+    "change", "edit", "modify", "write", "update", "organi[sz]e", "rename",
+    "move", "delete", "remove", "create", "save", "rearrange", "sort",
+    'clean\s+up',
+]
+read_verbs = [
+    "read", "look", "open", "access", "search", "use", 'go\s+through', "list",
+    "scan", "check", "see", "browse",
+]
+possessives = ["my"]
+folder_words = ["folder"]
+clause_breaks = ["but"]
+folders = { documents = "DOCUMENTS", downloads = "DOWNLOAD", desktop = "DESKTOP", pictures = "PICTURES", photos = "PICTURES", music = "MUSIC", videos = "VIDEOS" }
+
+# Taking permissions back. `forget` patterns name the groups all, kind,
+# kind2, skillword, noun and name; `stop_allowing` patterns name and rest.
+# {lead} is the start of the message and {end} its end.
+[revoke]
+lead_words = [
+    "hey", "ok", "okay", "please", "now", 'can\s+you', 'could\s+you',
+    'would\s+you',
+]
+end_words = ["please"]
+forget = [
+    '{lead}(?:forget|revoke|remove|delete|clear|reset|withdraw|cancel|take\s+back)\s+(?P<all>all\s+(?:of\s+)?|every\s+)?(?:(?:my|the|your)\s+)?(?:saved\s+)?(?:(?P<kind>local\s+network|internet|web|network|files?|folders?)\s+)?(?:(?P<skillword>skill)\s+)?(?P<noun>permissions?|approvals?|access)(?:\s+(?:to|for)\s+(?:the\s+)?(?P<kind2>local\s+network|internet|web|network|files?|folders?))?(?:\s+(?:for|from|of)\s+(?P<name>.+?))?{end}',
+]
+stop_allowing = [
+    '{lead}stop\s+(?:allowing|letting)\s+(?P<name>.+?)(?:\s+(?:to\s+)?(?:use|using|access(?:ing)?|reach(?:ing)?|read(?:ing)?|chang(?:e|ing)|see(?:ing)?)\b(?P<rest>.*?))?{end}',
+]
+rest_kinds = ['local\s+network', "internet", "web", "files?", "folders?"]
+local_kind = ["local"]
+file_kind = ["file", "folder"]
+permission_nouns = ["permissions?"]
+all_names = [
+    '(?:all|every|any)(?:\s+(?:of\s+)?(?:the\s+|my\s+)?skills?)?',
+    "everything",
+    '(?:every|each)\s+skill',
+]
+articles = ["the", "my"]
+skill_words = ["skill"]
+
+# `cues`: [pattern, sound to say] for a starred *cue*. `action_verbs` are silent
+# stage directions in inflected form, inflected by English rules. Another
+# language lists the finished forms in `action_forms` instead.
+[speech]
+clause_words = ["but", "and"]
+cues = [
+    ['\bsigh', "Ahhh..."],
+    ['\bgasp', "Oh!"],
+    ['\bgiggl|\btitter', "Hee hee."],
+    ['\bchuckl|\bsnicker', "Heh heh."],
+    ['\blaugh|\bcackl|\bguffaw', "Ha ha ha."],
+    ['\bgroan|\bgrumbl|\bmutter|\bugh\b', "Ugh."],
+    ['\bhum\b|\bhums\b|\bhumming|\bhmm|\bponder', "Hmm."],
+    ['throat|\bcough|\bahem', "Ahem."],
+    ['\byawn', "Yaaawn."],
+    ['\bscoff|\bsnort|\bhmph', "Hmph."],
+    ['\bsniff', "Sniff."],
+    ['\bwhistl|\bwhew|\bphew', "Whew."],
+]
+action_verbs = [
+    "adjust", "beam", "blink", "blush", "bob", "bounce", "bow", "brighten",
+    "cheer", "clap", "clasp", "cross", "curtsy", "dance", "dim", "drift",
+    "fiddle", "fidget", "flicker", "float", "fold", "frown", "gaze", "gesture",
+    "glance", "glow", "grimace", "grin", "hop", "hug", "jump", "kneel", "lean",
+    "lift", "light", "look", "lower", "nod", "nudge", "nuzzle", "pause", "peek",
+    "peer", "perk", "point", "poke", "pout", "pulse", "raise", "relax", "rise",
+    "rub", "salute", "scratch", "settle", "shake", "shiver", "shrug", "shudder",
+    "sit", "skip", "smile", "smirk", "snap", "sparkle", "spin", "squeal",
+    "squint", "stand", "stare", "step", "stiffen", "straighten", "stretch",
+    "sway", "tap", "tilt", "tinker", "tremble", "tug", "turn", "twinkle",
+    "twirl", "uncross", "wag", "wander", "wave", "wiggle", "wince", "wink",
+    "wring",
+]
+
+# Words and endings ignored when searching skills.
+[search]
+filler = [
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "for", "from",
+    "has", "have", "how", "i", "in", "is", "it", "its", "me", "my", "of", "on",
+    "or", "please", "that", "the", "this", "to", "use", "used", "using", "want",
+    "what", "when", "which", "with", "you", "your",
+]
+endings = ["ing", "ed", "es", "s"]
+
+# Requests about the companion's look. `promises` match the companion's own
+# reply saying it is making a change.
+[appearance]
+version_in_request = ['(?:\bversion|\bv|\blook|#)\s*(?:number\s*|no\.?\s*)?#?\s*(\d+)\b']
+change_keywords = [
+    "change your look",
+    "change your appearance",
+    "new look",
+    "new outfit",
+    "wear a",
+    "wear some",
+    "put on a",
+    "put on some",
+    "redesign yourself",
+    "try a different look",
+    "dress differently",
+]
+revert_keywords = [
+    "go back to your old look",
+    "revert your look",
+    "undo your look",
+    "change back",
+    "old appearance",
+    "previous look",
+    "back to version",
+    "restore version",
+    "revert to version",
+    "roll back to version",
+]
+rollback = [
+    '\b(?:go back|revert|roll ?back|restore|switch back|change back)\b(?:\s+(?:to|your|the|my|that|this|old))*\s+(?:version|look|appearance|v)\s*(?:number\s*)?#?\s*\d+\s*(?:[.!?,]|$|\s+(?:please|pls|thanks|now)\b)',
+]
+unlock_phrases = [
+    "you can change your",
+    "you may change your",
+    "free to change your",
+    "feel free to change your",
+    "go ahead and change your",
+    "okay to change your",
+    "ok to change your",
+    "fine to change your",
+    "you can redesign",
+    "you can switch your look",
+    "unlock your look",
+    "unlock your appearance",
+    "unlock yourself",
+]
+generated_words = ["generated", "procedural"]
+switch_filler = [
+    "a", "an", "as", "back", "be", "become", "body", "change", "character",
+    "go", "into", "like", "look", "looks", "model", "my", "please", "rig",
+    "switch", "the", "to", "turn", "use", "version", "wear", "your",
+]
+switch_words = [
+    "be", "become", "body", "change", "character", "go", "look", "model",
+    "switch", "turn", "use", "version", "wear",
+]
+rebuild_words = ["rebuild", "redo", "refresh", "reload", "remake"]
+rebuild_targets = ["avatar", "body", "character", "it", "look", "model", "yourself"]
+promises = [
+    '\b(?:switching|swapping|changing|shifting|becoming|transforming|morphing)\b',
+    '''\b(?:i'll|i will|i'm going to|let me|here goes|going to)\s+(?:\w+\s+)?(?:switch|swap|change|shift|become|transform|morph|turn into)\b''',
+]
+
+# The user saying their gender, in their own words, as a clause of its own:
+# [leads] statement [tails]. Only a plain statement counts, never a question or
+# quoted words. `mentions` are words one of which a message must hold before the
+# model's set_user_gender action is believed.
+[user_gender]
+leads = ["btw", 'by\s+the\s+way', "actually", "also", "and", "hey", "fyi", 'just\s+so\s+you\s+know']
+tails = ["btw", 'by\s+the\s+way', "actually", 'you\s+know']
+feminine = [
+    '''i(?:'m|\s+am)\s+(?:a\s+)?(?:woman|girl|female|lady)''',
+    'my\s+pronouns\s+are\s+she(?:\s*/\s*her)?',
+    '(?:please\s+)?(?:use\s+she(?:\s*/\s*her)?\s+(?:pronouns\s+)?for|refer\s+to)\s+me(?:\s+(?:as\s+a\s+woman|with\s+feminine\s+forms))',
+    '(?:please\s+)?use\s+(?:the\s+)?feminine(?:\s+forms)?\s+(?:for|with)\s+me',
+]
+masculine = [
+    '''i(?:'m|\s+am)\s+(?:a\s+)?(?:man|guy|boy|male)''',
+    'my\s+pronouns\s+are\s+he(?:\s*/\s*him)?',
+    '(?:please\s+)?refer\s+to\s+me(?:\s+(?:as\s+a\s+man|with\s+masculine\s+forms))',
+    '(?:please\s+)?use\s+(?:the\s+)?masculine(?:\s+forms)?\s+(?:for|with)\s+me',
+]
+neutral = [
+    '''i(?:'m|\s+am)\s+non[-\s]?binary''',
+    'my\s+pronouns\s+are\s+they(?:\s*/\s*them)?',
+    '(?:please\s+)?use\s+(?:gender[-\s]neutral|neutral)(?:\s+(?:language|forms|words))?\s+(?:for|with)\s+me',
+    '''(?:please\s+)?don(?:'t|\s+not)\s+gender\s+me''',
+]
+mentions = ["woman", "man", "female", "male", "girl", "guy", "boy", "lady", "gender", "pronouns", "binary", "nonbinary", "feminine", "masculine", "neutral", "she", "her", "he", "him", "they", "them"]

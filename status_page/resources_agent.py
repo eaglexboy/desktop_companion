@@ -203,15 +203,16 @@ def client_for(clients: dict[str, str], presented: str) -> str | None:
 def make_server(cfg: AgentConfig) -> ThreadingHTTPServer:
     collector = Collector(cfg.targets, cfg.gpu, cfg.gpu_container, cfg.backend)
     lock = threading.Lock()
-    cache: dict = {"at": 0.0, "rows": []}
+    cache: dict = {"at": 0.0, "rows": [], "system": {}}
     seen: set[str] = set()
 
-    def rows() -> list[dict]:
+    def sample() -> tuple[list[dict], dict]:
         with lock:
             if time.monotonic() - cache["at"] > CACHE_S:
                 cache["rows"] = asyncio.run(collector.collect())
+                cache["system"] = asyncio.run(collector.system())
                 cache["at"] = time.monotonic()
-            return cache["rows"]
+            return cache["rows"], cache["system"]
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, body: dict) -> None:
@@ -241,12 +242,14 @@ def make_server(cfg: AgentConfig) -> ThreadingHTTPServer:
                         flush=True,
                     )
             if self.path == "/samples":
+                rows, system = sample()
                 return self._send(
                     200,
                     {
                         "version": PROTOCOL_VERSION,
                         "now": time.time(),
-                        "rows": rows(),
+                        "rows": rows,
+                        "system": system,
                     },
                 )
             if self.path == "/health":

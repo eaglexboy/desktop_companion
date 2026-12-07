@@ -1,6 +1,6 @@
 """
 The daemon's background loops: reflection, mood decay and broadcast, voice cache
-clean-up.
+clean-up, and dropping clients when the access token changes.
 """
 
 from __future__ import annotations
@@ -9,8 +9,11 @@ import asyncio
 import logging
 import time
 
+from brain import auth
 from brain.app_state import AppState
 from brain.appearance.blender_gen import is_build_running
+from brain.events import emit
+from brain.ipc.server import CLOSE_UNAUTHORIZED
 from brain.personality.mood_label import mood_label
 from brain.personality.reflect import (
     maybe_trigger_autonomous_redesign,
@@ -85,6 +88,23 @@ async def _mood_broadcast_loop(state: AppState) -> None:
 
 
 _MOOD_BROADCAST_INTERVAL_S = 30.0
+
+
+async def _token_loop(state: AppState) -> None:
+    """A changed access token takes effect on open sockets too: they are closed, and
+    a client holding the new one reconnects."""
+    last = state.auth_token
+    while True:
+        await asyncio.sleep(auth.RECHECK_S)
+        try:
+            token = state.auth_token
+            if token != last:
+                last = token
+                await state.hub.close_all(code=CLOSE_UNAUTHORIZED)
+                emit("auth.token_changed", {})
+                logger.info("access token changed; connected clients dropped")
+        except Exception:
+            logger.exception("access token check failed")
 
 
 async def _gc_loop(state: AppState) -> None:

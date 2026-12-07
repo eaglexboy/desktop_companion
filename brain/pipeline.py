@@ -14,14 +14,19 @@ import re
 import time
 from pathlib import Path
 
+from brain.agents import report
+from brain.agents.request import set_request
+from brain.agents.stop import is_stop_request
 from brain.app_state import AppState
 from brain.appearance.manifest import load_manifest
+from brain.capacity import COMPANION, DedicatedModeActive
 from brain.events import begin_turn, emit, llm_purpose
 from brain.ipc.server import project_manifest
 from brain.language import (
     detect_language_request,
     dominant_language,
     identify_text,
+    is_rtl,
     language_name,
     native_name,
     primary_language,
@@ -38,7 +43,8 @@ from brain.presence.placement import (
     is_own_window,
 )
 from brain.router import ReplyFormat
-from brain.skills.builtin import gesture_intensity
+from brain.skills import permission_chat
+from brain.skills.builtin import NOT_STARTED, gesture_intensity
 from brain.skills.registry import SkillCall
 from brain.skills.reply import (
     FORMAT_REMINDER,
@@ -70,6 +76,26 @@ def _is_long_or_code(text: str) -> bool:
 # more of . ! ? -- the same boundary rule the TalkWithMe reference client uses
 # to keep each TTS request short enough to finish inside a remote timeout.
 _SENTENCE_RE = re.compile(r"[^.!?。！？]*[.!?。！？]+")
+# A longer sentence is spoken in parts: one request for all of it can outlast a
+# remote voice's `timeout_s` (a CPU voice takes about 3 s for 100 characters),
+# and the rest of the reply then falls back to the local voice.
+MAX_SPOKEN_CHARS = 220
+_CLAUSE_RE = re.compile(r"[;:,，；：、](?=\s|$)|\s[—–-](?=\s)|[，；：、]")
+
+
+def _parts(sentence: str, limit: int = MAX_SPOKEN_CHARS) -> list[str]:
+    """`sentence` in pieces no longer than `limit`, cut after a comma or the
+    like where there is one in reach, else between words."""
+    parts = []
+    while len(sentence) > limit:
+        head = sentence[:limit]
+        ends = [m.end() for m in _CLAUSE_RE.finditer(head)]
+        cut = ends[-1] if ends and ends[-1] >= limit // 3 else head.rfind(" ")
+        if cut <= 0:
+            cut = limit
+        parts.append(sentence[:cut].strip())
+        sentence = sentence[cut:].strip()
+    return [*parts, sentence]
 
 
 def split_sentences(text: str) -> list[str]:
@@ -82,7 +108,9 @@ def split_sentences(text: str) -> list[str]:
         sentences.append(match.group(0).strip())
         last_end = match.end()
     sentences.append(text[last_end:].strip())
-    return [s for s in sentences if re.search(r"\w", s)]
+    return [
+        part for s in sentences for part in _parts(s) if re.search(r"\w", part)
+    ]
 
 
 def _written_language(state: AppState, text: str, language: str) -> str | None:
@@ -148,9 +176,29 @@ async def _announce_language(
         if has_language(language)
         else language_name(language)
     )
-    text = message(language, key, language=name)
+    await _say(
+        state,
+        language,
+        message(language, key, language=name),
+        provider="language",
+        spoken=spoken,
+    )
+
+
+async def _say(
+    state: AppState,
+    language: str,
+    text: str,
+    *,
+    provider: str,
+    spoken: bool,
+    aloud: str | None = None,
+) -> str:
+    """A line of the companion's own (no model): stored and shown like any
+    reply, and spoken if asked (`aloud` instead, where reading all of it out
+    would not do). Returns its utterance id."""
     state.store.log_interaction(
-        "assistant", text, provider="language", language=language
+        "assistant", text, provider=provider, language=language
     )
     utterance_id = f"utt_{int(time.time() * 1000)}"
     await state.hub.broadcast(
@@ -158,7 +206,7 @@ async def _announce_language(
         {
             "utterance_id": utterance_id,
             "text": text,
-            "provider": "language",
+            "provider": provider,
             "escalated": False,
             "rationale": "",
             "language": language,
@@ -167,11 +215,165 @@ async def _announce_language(
     if spoken:
         await _speak(
             state,
-            text,
+            aloud or text,
             utterance_id=utterance_id,
             language=language,
             notify=False,
         )
+    return utterance_id
+
+
+def _task_not_started(ran: list[dict]) -> str:
+    """Why a `start_task` the reply relied on did not start, else ''."""
+    for r in ran:
+        if r["skill"] != "start_task":
+            continue
+        if not r["ok"]:
+            return str(r["error"] or "it was refused")
+        text = str(r["result"] or "")
+        if text.startswith(NOT_STARTED):
+            return text[len(NOT_STARTED) :]
+    return ""
+
+
+async def _still_working(
+    state: AppState, language: str, *, spoken: bool
+) -> str:
+    """The companion has been handed over to a task (Dedicated Task Mode): no
+    model is asked, it glances up and says so."""
+    await state.hub.broadcast(
+        "play_gesture",
+        {
+            "name": "think",
+            "clip": "think",
+            "loop": False,
+            "intensity": gesture_intensity(state),
+        },
+    )
+    await _say(
+        state,
+        language,
+        message(language, "task.busy"),
+        provider="task",
+        spoken=spoken,
+    )
+    return message(language, "task.busy")
+
+
+def _brief(goal: str, limit: int = 500) -> str:
+    """What was asked, to be said back when the helper gave no name for it: the
+    first sentence (the rest tends to be a list of steps), whole unless it is
+    very long, as its end often says the most (where to save it)."""
+    goal = " ".join(goal.split())
+    goal = re.split(r"(?<=[.!?])\s", goal, maxsplit=1)[0].rstrip(".!?")
+    if len(goal) <= limit:
+        return goal
+    return goal[:limit].rsplit(" ", 1)[0].rstrip(".,;:") + " and more"
+
+
+async def task_finished(state: AppState, task) -> None:
+    """Tells the user how a task ended (a cancelled one needs no telling), by
+    voice unless they are in the middle of talking to the companion: the answer
+    to what they asked, or that what they wanted done is done, and where any
+    file is."""
+    if task.status == "cancelled":
+        return
+    # as it was asked, even if the user has spoken another language since
+    language = task.language or state.language.autonomous()
+    ended = task.report
+    aloud = None
+    spoken_text = ""  # the same words with web addresses short enough to hear
+    if task.status != "completed":
+        text = message(
+            language,
+            "task.failed",
+            error=to_plain_speech(task.error, language),
+        )
+    else:
+        summary = "" if task.summary == "done" else task.summary
+        if ended is not None and ended.kind == report.ACTION:
+            name = to_plain_speech(ended.name, language).rstrip(".")
+            text = message(
+                language, "task.finished", ask=name or _brief(task.goal)
+            )
+        else:
+            text = message(
+                language,
+                "task.done",
+                summary=to_plain_speech(summary, language, keep_urls=True),
+            ).strip()
+            spoken_text = message(
+                language,
+                "task.done",
+                summary=to_plain_speech(summary, language),
+            ).strip()
+            if spoken_text != text:
+                aloud = spoken_text
+        if ended is not None and ended.path:
+            key = "task.file_offer" if ended.openable else "task.file"
+            # a path is for reading, not for hearing
+            aloud = f"{spoken_text or text} {message(language, f'{key}_aloud')}"
+            text = f"{text} {message(language, key, path=ended.path)}"
+            if ended.openable:
+                state.file_offer = (ended.path, time.monotonic())
+    await _say(
+        state,
+        language,
+        text,
+        provider="task",
+        spoken=not state.capacity.dialogue_active(),
+        aloud=aloud,
+    )
+
+
+def _answer_file_offer(state: AppState, text: str) -> str | None:
+    """The key of what to say if this message answers "should I open it?",
+    having opened the file on a yes. Any message ends the offer."""
+    offer, state.file_offer = state.file_offer, None
+    if offer is None or state.approvals.pending():
+        state.file_offer = offer  # a permission question's answer comes first
+        return None
+    path, asked_at = offer
+    wanted = report.read_yes_no(text)
+    if wanted is None or time.monotonic() - asked_at > report.OFFER_S:
+        return None
+    if not wanted:
+        return "task.not_opened"
+    return "task.opening" if report.open_file(path) else "task.open_failed"
+
+
+async def task_notice(state: AppState, key: str, values: dict) -> None:
+    """A word about a task that is under way (a plan's milestone, how long it
+    will take), spoken unless the user is in the middle of talking."""
+    language = state.language.autonomous()
+    shown = {
+        k: to_plain_speech(v, language) if isinstance(v, str) else v
+        for k, v in values.items()
+    }
+    await _say(
+        state,
+        language,
+        message(language, key, **shown),
+        provider="task",
+        spoken=not state.capacity.dialogue_active(),
+    )
+
+
+async def say_about_permissions(
+    state: AppState,
+    language: str,
+    reply: permission_chat.Reply,
+    *,
+    spoken: bool = True,
+) -> str:
+    key, values = reply
+    return await _say(
+        state,
+        language,
+        message(language, key, **values),
+        provider="permissions",
+        spoken=spoken,
+    )
 
 
 async def _speak(
@@ -251,7 +453,7 @@ async def _speak(
     delivery = pick_delivery(
         state.store.get_traits(), state.store.get_mood(), _is_long_or_code(text)
     )
-    has_face = state.evolution.current_look_spec().has_face
+    has_face = state.evolution.current_has_face()
     # Chosen once per utterance (never mid-sentence); a failure here must not
     # stop speech -- the pool just uses each engine's own default voice.
     remote_params = None
@@ -317,6 +519,8 @@ async def _speak(
                 utterance_id,
                 chunk_seq,
             )
+        state.capacity.speech_started(utterance_id)
+        await state.tasks.refresh_presence()
         await state.hub.broadcast(
             "speech",
             {
@@ -328,6 +532,7 @@ async def _speak(
                 "text": sentence,
                 "language": chunk_language,
                 "reply_language": reply_language,
+                "reply_rtl": is_rtl(reply_language),
                 "delivery": delivery,
                 "visemes": [
                     {
@@ -446,6 +651,18 @@ async def _handle_chat_text(
     # `heard` is a recognizer's own (language, confidence) for spoken input.
     language = state.language.resolve(text, heard or (None, None))
     emit("turn.start", {"text": text, "speak": speak, "language": language})
+    if reply := permission_chat.reply_to(state, text, spoken=heard is not None):
+        store.log_interaction(
+            "user", text, language=_message_language(state, text, language)
+        )
+        return await say_about_permissions(state, language, reply, spoken=speak)
+    if key := _answer_file_offer(state, text):
+        store.log_interaction(
+            "user", text, language=_message_language(state, text, language)
+        )
+        reply = message(language, key)
+        await _say(state, language, reply, provider="task", spoken=speak)
+        return reply
     stt = state.settings.voice.stt
     if (
         heard is not None
@@ -457,9 +674,25 @@ async def _handle_chat_text(
         await _announce_language(
             state, language, "stt.english_only", spoken=True
         )
+    set_request(text, spoken=heard is not None)
+    state.language.note_user_gender(text)
     skills_block = (
         state.skills.prompt_block() if state.settings.skills.enabled else ""
     )
+    if (
+        skills_block
+        and state.settings.agents.enabled
+        and (hint := state.skill_catalog.hint())
+    ):
+        skills_block = f"{skills_block}\n{hint}"
+    repeat_note = ""
+    if (
+        skills_block
+        and state.settings.agents.enabled
+        and state.skills.get("start_task")
+    ):
+        skills_block = f"{skills_block}\n{state.tasks.state_line()}"
+        repeat_note = state.tasks.repeat_note()
     system_prompt = build_system_prompt(
         agent_name=store.get_identity_name(),
         persona=store.get_persona(),
@@ -489,27 +722,49 @@ async def _handle_chat_text(
         if skills_block
         else None
     )
-    if reply_format:
-        # Past replies are stored as plain dialogue; show them in the reply
-        # shape the model is asked to produce so it doesn't drift to plain text.
-        history = [
-            (
-                {
-                    "role": m["role"],
-                    "content": json.dumps({"say": m["content"], "do": []}),
-                }
-                if m["role"] == "assistant"
-                else m
-            )
-            for m in history
-        ]
-    result = await state.router.handle(
-        text,
-        system_prompt=system_prompt,
-        history=history,
-        reply_format=reply_format,
-        user_note=state.language.reply_reminder(language, text),
-    )
+    # Past replies are stored as dialogue plus the actions they took. With a
+    # structured reply format, show them in the shape the model is asked to
+    # produce -- including what was done -- so it neither drifts to plain text
+    # nor learns that a reply promising work can leave "do" empty.
+    history = [
+        (
+            {
+                "role": m["role"],
+                "content": json.dumps(
+                    {"say": m["content"], "do": m.get("do", [])}
+                ),
+            }
+            if reply_format and m["role"] == "assistant"
+            else {"role": m["role"], "content": m["content"]}
+        )
+        for m in history
+    ]
+    try:
+        turn = await state.capacity.acquire(COMPANION, f"turn_{time.time_ns()}")
+    except DedicatedModeActive:
+        if is_stop_request(text):
+            state.capacity.cancel_dedicated()
+            reply = message(language, "task.stopped")
+            await _say(state, language, reply, provider="task", spoken=speak)
+            return reply
+        return await _still_working(state, language, spoken=speak)
+    try:
+        result = await state.router.handle(
+            text,
+            system_prompt=system_prompt,
+            history=history,
+            reply_format=reply_format,
+            user_note="\n".join(
+                note
+                for note in (
+                    repeat_note,
+                    state.language.reply_reminder(language, text),
+                )
+                if note
+            ),
+        )
+    finally:
+        state.capacity.release(turn)
     # What the model actually returned, before it is parsed and cleaned for
     # speech -- kept (event + database) so the status page can show what the
     # cleanup changed.
@@ -592,6 +847,10 @@ async def _handle_chat_text(
     result.text = to_plain_speech(result.text, language) if result.text else ""
     if actions:
         ran = await state.skills.run_all(actions, state)
+        refused = _task_not_started(ran)
+        if refused:
+            # the reply promised a task that did not start: say so instead
+            result.text = message(language, "task.not_started", error=refused)
         if (
             forced_look
             and ran
@@ -623,6 +882,7 @@ async def _handle_chat_text(
         escalated=result.escalated,
         raw_text=raw_text,
         language=reply_language,
+        actions=[{"skill": a.skill, "args": a.args} for a in actions],
     )
     emit(
         "turn.reply",

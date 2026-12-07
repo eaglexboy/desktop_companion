@@ -22,9 +22,7 @@ def _glb(path: Path, materials: list[dict], extensions_used=None) -> None:
         + b"BIN\x00"
         + binary
     )
-    path.write_bytes(
-        b"glTF" + struct.pack("<II", 2, 12 + len(chunks)) + chunks
-    )
+    path.write_bytes(b"glTF" + struct.pack("<II", 2, 12 + len(chunks)) + chunks)
 
 
 def _read(path: Path) -> tuple[dict, bytes]:
@@ -44,7 +42,9 @@ def test_a_glow_above_one_is_multiplied_into_the_factor_qt_does_take(tmp_path):
                 "emissiveFactor": [1, 1, 1],
                 "emissiveTexture": {"index": 0},
                 "extensions": {
-                    "KHR_materials_emissive_strength": {"emissiveStrength": 2.5},
+                    "KHR_materials_emissive_strength": {
+                        "emissiveStrength": 2.5
+                    },
                     "KHR_materials_specular": {"specularFactor": 0.2},
                 },
             },
@@ -61,7 +61,9 @@ def test_a_glow_above_one_is_multiplied_into_the_factor_qt_does_take(tmp_path):
     }  # the strength is not counted twice
     assert gltf["extensionsUsed"] == ["KHR_materials_specular"]
     assert "emissiveFactor" not in plain
-    assert rest == struct.pack("<I", 4) + b"BIN\x00" + b"\x01\x02\x03\x04"  # the data is untouched
+    assert (
+        rest == struct.pack("<I", 4) + b"BIN\x00" + b"\x01\x02\x03\x04"
+    )  # the data is untouched
 
 
 def test_a_model_can_ask_for_more_glow_than_its_file_has(tmp_path):
@@ -70,7 +72,11 @@ def test_a_model_can_ask_for_more_glow_than_its_file_has(tmp_path):
         path,
         [
             {"name": "a", "emissiveTexture": {"index": 0}},
-            {"name": "b", "emissiveFactor": [0.5, 0.5, 0], "emissiveTexture": {"index": 1}},
+            {
+                "name": "b",
+                "emissiveFactor": [0.5, 0.5, 0],
+                "emissiveTexture": {"index": 1},
+            },
             {"name": "dark", "pbrMetallicRoughness": {}},
         ],
     )

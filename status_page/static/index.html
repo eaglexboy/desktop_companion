@@ -224,7 +224,7 @@
             and keeps the previous version as <code>config.toml.bak</code>. A setting marked <span
               class="chip">live</span> applies at once; the rest are read at startup. Secrets are never shown or changed
             here.</p>
-          <div data-cfg-page="skills"></div>
+          <div data-cfg-page="skills,agents"></div>
         </section>
       </div>
 
@@ -273,19 +273,18 @@
             <button id="psCreateEmpty" type="button"
               title="A new character with neutral traits, to fill in below. It keeps the current look until it has its own">Add
               an empty one</button>
-          </div>
-          <div class="ps-bar">
-            <label for="psImportFile">Import a personality file</label>
-            <input id="psImportFile" type="file" accept=".zip,application/zip" aria-label="A personality file (zip)">
-            <button id="psImportRead" type="button" disabled
-              title="See what the file holds before anything is made">Read it</button>
+            <button id="psImportPick" type="button"
+              title="Choose an exported personality file (zip). You see what it holds before anything is made">Import
+              personality</button>
+            <input id="psImportFile" type="file" accept=".zip,application/zip" hidden>
           </div>
           <div class="ps-import" id="psImport" hidden>
             <p id="psImportSummary"></p>
             <label>Name in the list <input id="psImportName" type="text" maxlength="60" autocomplete="off"></label>
             <h4>Speech engines, in order of preference</h4>
             <div id="psImportEngines"></div>
-            <p class="muted">Pick the engines to use on this machine, first choice first; an empty choice is skipped, and
+            <p class="muted">Pick the engines to use on this machine, first choice first; an empty choice is skipped,
+              and
               none picked follows the configured order. The file carries no engine, because the ones installed differ
               between machines. An engine marked <i>can clone</i> can use the reference voice; the others speak with
               their own voice. You can change this later on the personality’s own page.</p>
@@ -345,7 +344,8 @@
                   look changes until you tell it that it may; the choice is saved with the personality, so it
                   returns when you load it.</span>
               </label>
-              <p class="muted">Apart from the model, the look is whatever the character last wore; it changes when the character does.</p>
+              <p class="muted">Apart from the model, the look is whatever the character last wore; it changes when the
+                character does.</p>
             </div>
             <div class="ps-card">
               <h3>Temperament</h3>
@@ -396,6 +396,12 @@
               <div class="ps-lang">
                 <label>Home language <input id="psLangHome" type="text" placeholder="blank = the Language page’s"
                     autocomplete="off"></label>
+                <label>Grammatical gender <select id="psGender">
+                    <option value="">The Language page’s</option>
+                    <option value="neutral">Neutral</option>
+                    <option value="feminine">Feminine</option>
+                    <option value="masculine">Masculine</option>
+                  </select></label>
                 <label class="ps-check"><input id="psFluencyOwn" type="checkbox"> <span>Its own fluency in other
                     languages</span></label>
                 <label>Fluency in other languages: <b id="psFluencyOut"></b>
@@ -482,6 +488,11 @@
               <div class="field-grid">
                 <label>Home language <input id="lgHome" type="text" placeholder="blank = default language"
                     autocomplete="off"></label>
+                <label>Grammatical gender <select id="lgGender">
+                    <option value="neutral">Neutral</option>
+                    <option value="feminine">Feminine</option>
+                    <option value="masculine">Masculine</option>
+                  </select></label>
                 <label>Fluency in other languages: <b id="lgFluencyOut"></b>
                   <input id="lgFluency" type="range" min="0" max="100" step="1"></label>
                 <label>Voice languages <input id="lgVoiceLanguages" type="text" placeholder="e.g. en, es"
@@ -530,17 +541,103 @@
           </div>
         </section>
         <section class="wide">
+          <h2>Tasks</h2>
+          <p class="reasoning-note">Jobs the companion handed to a helper. While one works, the companion shows it is
+            busy
+            (it looks as if it is thinking) and you can still talk to it: the helper steps aside whenever you do. Start
+            a
+            job by asking the companion; stop one here or by telling it to stop.</p>
+          <div id="plansList" hidden></div>
+          <div id="tasksTable">
+            <div class="empty">Loading…</div>
+          </div>
+          <p class="muted" id="tasksNote" role="status"></p>
+        </section>
+        <section class="wide">
+          <h2>Saved permissions <span class="sp"></span><button type="button" id="permissionsForgetAll" hidden>Revoke
+              all</button></h2>
+          <p class="reasoning-note">What skills may do without asking, because you chose <b>Always allow</b>. Revoking
+            means you are asked again; you can also tell the companion, for example “forget my permissions for
+            pdf-tools”.
+            Permissions can only be given by answering the companion's question, not from this page. A
+            <code>local</code>
+            or <code>bundled</code> skill that asks for no files may still be given internet access by the companion.
+          </p>
+          <div id="permissionsTable">
+            <div class="empty">Loading…</div>
+          </div>
+          <p class="muted" id="permissionsNote" role="status"></p>
+        </section>
+        <section class="wide">
+          <h2>Import skills</h2>
+          <p class="reasoning-note">Paste the <code>https://</code> address of a git repository of skills (for example
+            <code>https://github.com/anthropics/skills.git</code>), or of a GitHub page inside one (a
+            <code>/blob/…/SKILL.md</code>
+            or <code>/tree/…</code> address looks at just that folder). <b>Look</b> fetches it and checks every skill
+            without installing anything; then choose the ones you want and press <b>Import</b>. They are installed one
+            after another, <b>disabled</b>, and nothing in them is run. Other people's skills: read what they
+            ask for first. Or search ClawHub, OpenClaw's skill hub, below.
+          </p>
+          <form id="importForm" class="row-actions">
+            <input id="importUrl" type="url" size="60" placeholder="https://github.com/anthropics/skills.git"
+              aria-label="git address of a skills repository" autocomplete="off">
+            <button type="submit" id="importLook">Look</button>
+          </form>
+          <form id="hubForm" class="row-actions">
+            <input id="hubQuery" type="search" size="40" maxlength="200" autocomplete="off"
+              placeholder="Search ClawHub (empty: the most downloaded)" aria-label="search ClawHub for skills">
+            <label><input type="checkbox" id="hubSafe" checked> hide skills ClawHub marks suspicious</label>
+            <button type="submit" id="hubSearch">Search ClawHub</button>
+          </form>
+          <div id="hubList"></div>
+          <div class="row-actions">
+            <button type="button" id="updatesCheck">Check installed skills for updates</button>
+            <span class="muted">Asks each skill's source whether it has a newer version. Nothing is changed.</span>
+          </div>
+          <div id="updatesList"></div>
+          <p class="muted" id="importNote" role="status"></p>
+          <div id="importList"></div>
+          <dialog id="skillDetail" class="skill-detail" aria-labelledby="skillDetailTitle">
+            <div class="row-actions">
+              <h2 id="skillDetailTitle"></h2><span class="sp"></span>
+              <button type="button" id="skillDetailPick">Select for import</button>
+              <button type="button" id="skillDetailClose">Close</button>
+            </div>
+            <div id="skillDetailBody"></div>
+          </dialog>
+        </section>
+        <section class="wide">
           <h2>Installed Agent Skills <span class="sp"></span><span class="muted" id="installedSummary"></span></h2>
-          <p class="reasoning-note">Third-party <code>SKILL.md</code> skills installed with
+          <p class="reasoning-note">Third-party <code>SKILL.md</code> skills installed with the Import skills card above
+            or
             <code>python -m brain.skills.importer</code>. They are checked and catalogued but <b>not run</b>, and even
             an enabled skill is
-            not put in the prompt yet: that needs the agent runtime and sandbox still to come. This page is read-only;
+            not put in the prompt yet: that needs the agent runtime and sandbox still to come. This list is read-only;
             change a skill with
             <code>python -m brain.skills.manage enable|disable|pin|unpin &lt;skill&gt;</code>.
           </p>
           <div id="installedTable">
             <div class="empty">Loading…</div>
           </div>
+          <dialog id="skillSettings" class="skill-detail" aria-labelledby="skillSettingsTitle">
+            <div class="row-actions">
+              <h2 id="skillSettingsTitle"></h2><span class="sp"></span>
+              <button type="button" id="skillSettingsClose">Close</button>
+            </div>
+            <p class="reasoning-note">Values this skill reads from its environment, such as an API key or the address of
+              your own server. They are kept in a private file (not <code>config.toml</code>), passed only to this
+              skill's commands, and a secret is never shown again once saved. The list is what the skill declares or
+              mentions in its files; add a variable yourself if its instructions ask for one.</p>
+            <p class="muted" id="skillSettingsNote" role="status"></p>
+            <div id="skillSettingsBody"></div>
+            <form id="skillSettingsAdd" class="row-actions">
+              <input id="skillSettingsName" size="24" maxlength="64" placeholder="VARIABLE_NAME" autocomplete="off"
+                aria-label="name of a variable to add">
+              <input id="skillSettingsNew" type="password" size="30" maxlength="4096" placeholder="value"
+                autocomplete="new-password" aria-label="value of the variable to add">
+              <button type="submit">Add</button>
+            </form>
+          </dialog>
         </section>
         <section class="wide">
           <h2>Recent activity (this page session)</h2>

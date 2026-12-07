@@ -64,6 +64,7 @@ qt_add_qml_module(deskmate_overlay
         qml/SpeechBubble.qml
         qml/AppearanceStatus.qml
         qml/IdleBehaviors.qml
+        qml/PermissionPrompt.qml
     RESOURCES
         assets/placeholder/look.glb
 )

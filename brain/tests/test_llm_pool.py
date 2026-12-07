@@ -7,6 +7,7 @@ import pytest
 
 from brain.config import LLMCloudConfig, LLMLocalConfig
 from brain.llm_pool import (
+    EmptyReply,
     GenericOpenAICloudClient,
     LLMClient,
     LLMPool,
@@ -493,3 +494,56 @@ async def test_pool_aclose_closes_every_client() -> None:
     )
     await pool.aclose()
     assert closed == ["a", "b"]
+
+
+# --- what the capacity governor is told ---------------------------------------
+
+
+def _status_error(code: int, headers: dict | None = None):
+    request = httpx.Request("POST", "http://x/chat/completions")
+    return httpx.HTTPStatusError(
+        "boom",
+        request=request,
+        response=httpx.Response(code, headers=headers or {}, request=request),
+    )
+
+
+def test_a_too_many_requests_answer_gives_the_wait_it_asked_for():
+    from brain.llm_pool import retry_after_s
+
+    assert retry_after_s(_status_error(429, {"retry-after": "12"})) == 12
+    assert retry_after_s(_status_error(429)) == 30  # no header: a default
+    assert retry_after_s(_status_error(429, {"retry-after": "999999"})) == 3600
+    assert retry_after_s(_status_error(500)) is None
+    assert retry_after_s(RuntimeError("x")) is None
+
+
+async def test_the_pool_reports_rate_limits_and_usage():
+    from brain.llm_pool import LLMPool
+
+    class Limited(LLMClient):
+        async def chat(self, messages, *, max_tokens=1024, **kwargs):
+            raise _status_error(429, {"retry-after": "5"})
+
+    class Fine(LLMClient):
+        async def chat(self, messages, *, max_tokens=1024, **kwargs):
+            return "x" * 40
+
+    pool = LLMPool([("a", Limited(), []), ("b", Fine(), [])])
+    limited, used = [], []
+    pool.on_rate_limited = lambda name, secs: limited.append((name, secs))
+    pool.on_usage = lambda name, n: used.append((name, n))
+    source, _ = await pool.chat([{"role": "user", "content": "y" * 80}])
+    assert source == "b" and limited == [("a", 5.0)]
+    assert used == [("b", 31)]
+
+
+async def test_an_empty_reply_does_not_put_the_provider_on_hold():
+    a = _FakeClient("a", [EmptyReply("nothing"), "second time"])
+    pool = LLMPool([("a", a, [])])
+    with pytest.raises(RuntimeError, match="nothing"):
+        await pool.chat([{"role": "user", "content": "hi"}])
+    assert await pool.chat([{"role": "user", "content": "hi"}]) == (
+        "a",
+        "second time",
+    )

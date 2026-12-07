@@ -14,8 +14,10 @@ host = "127.0.0.1"                        # Interface binding for HTTP and WebSo
 port = 8765                               # Port for daemon services (ws://<host>:<port>/ws/overlay)
 allowed_origins = []                      # Whitelist for Origin header ([] = reject browser origins, accept native clients)
 
+# Access token that every client must present; created on first start. Show it with `python -m brain.auth`.
+auth_token_file = ""                      # Blank = ~/.config/deskmate/auth_token. If you move it, set
+#                                           DESKMATE_AUTH_TOKEN_FILE to the same path for the overlay.
 # Reserved for a future network/remote-access feature — not consumed yet:
-auth_token_file = ""                      # Path to token file (required if host != 127.0.0.1)
 tls_cert = ""
 tls_key = ""
 
@@ -35,7 +37,8 @@ backup_dir = "/path/to/another/disk/agent_state_backup"
 base_url = "http://127.0.0.1:11434/v1"   # OpenAI-compatible local endpoint (vLLM, Ollama, etc.)
 model = "local-default-model"
 timeout_s = 30.0
-max_parallel_slots = 1                    # Total concurrent sequence slots (Slot 0 reserved for companion VIP; reserved for V2+ ICG)
+max_parallel_slots = 1                    # How many requests the server really handles at once. One is always the companion's; agents get the rest, so 1 = no agent beside the companion
+lend_companion_slot = true                # While the companion is idle an agent may borrow its slot; it is taken back the moment you speak or type (the agent repeats that one request)
 context_tokens = 8192                     # The loaded model's context window. Skills size their prompt budget from it; set the real value
 extra_body = {}                           # Arbitrary engine flags passed into request bodies (e.g. { chat_template_kwargs = { enable_thinking = false } })
 
@@ -46,7 +49,9 @@ base_url = "https://api.example.com/v1"
 model = "cloud-reasoning-model"
 api_key = "env:DESKMATE_CLOUD_API_KEY"    # Direct string or "env:VAR_NAME"
 timeout_s = 60.0
-max_concurrency = 4                       # Max parallel calls allowed to this provider (reserved for V2+ ICG)
+max_concurrency = 4                       # Requests at once to this provider; one is kept for the companion, agents get the rest
+# requests_per_minute = 0                 # Agents wait when more than this went to this provider in the last minute (0 = no limit)
+# tokens_per_minute = 0                   # ...or more than this many tokens (0 = no limit)
 context_tokens = 8192                     # This model's context window (same field as [llm.local]); set the real value
 capabilities = ["code", "complex_reasoning", "large_context"]
 priority = 10                             # Higher = prioritized for matching capabilities
@@ -62,6 +67,24 @@ model = ""                                # Defaults to llm.local.model if blank
 timeout_s = 5.0                           # Defaults to classification_timeout_s / llm.local.timeout_s if blank
 extra_body = {}                           # Defaults to llm.local.extra_body if blank
 
+[agents]
+enabled = true                            # The companion may hand a task to an agent that works through it with skills
+max_turns = 25                            # Model requests one task may use
+max_tokens = 200000                       # Estimated tokens (every request's prompt plus reply) for one whole task
+reply_tokens = 3000                       # The longest reply one of a task's model requests may give
+timeout_s = 300.0                         # Time limit of one task (waiting for your answer does not count)
+request_timeout_s = 180.0                 # One of a task's model requests (instead of [llm.*] timeout_s, which stays for chat)
+backend = "auto"                          # Where a task's model requests go: "auto" (best cloud provider if routing allows, else local), "local" (never leaves this machine) or "cloud"
+max_running = 2                           # Tasks at once; they also share the model's slots ([llm.local] max_parallel_slots)
+plans = true                              # A task may split a job that is clearly several jobs into a plan of tasks, each done by its own helper, some waiting for others
+max_queued = 16                           # Tasks waiting for a place (kept in the task database, so a long queue costs no memory); more are refused
+notify_over_s = 60.0                      # The companion says so when a task is expected to take longer than this many seconds (0 = never)
+plan_max_tasks = 8                        # A plan of several tasks: at most this many tasks...
+plan_max_turns = 150                      # ...this many model requests in all...
+plan_max_tokens = 1200000                 # ...this many estimated tokens in all...
+plan_max_chain_s = 1800.0                 # ...and its longest chain of dependent tasks may add up to this many seconds (0 = no limit)
+plan_timeout_s = 0.0                      # Time limit of a whole plan, likewise (0 = only each task's own timeout_s applies)
+
 [skills]
 # enabled = true
 # dir = ""                                 # Agent Skills (SKILL.md) install dir; blank = <deploy_dir>/skills
@@ -72,14 +95,21 @@ extra_body = {}                           # Defaults to llm.local.extra_body if 
 # catalog_fraction = 0.03
 # catalog_token_cap = 400
 # max_pinned = 8
-# activation_fraction = 0.25               # share of a worker's window for one activated skill body (Phase 2)
+# activation_fraction = 0.25               # share of a worker's window for one activated skill body
 # max_active_skills = 1
-# search_top_k = 5                         # keyword-search results shown (Phase 2)
-# winner_margin = 1.5                      # leader must beat the runner-up by this factor to skip the routing model (Phase 2)
-# max_auto_candidates = 3                  # more candidates than this always go to the routing model (Phase 2)
-# max_hint_categories = 12
-# Reserved for Track 1 script pipelines -- not consumed yet:
-# max_script_workers = 4                   # Process pool limit for Track 1 script tasks
+# search_top_k = 5                         # keyword-search results shown
+# winner_margin = 1.5                      # leader must beat the runner-up by this factor to skip the routing model
+# max_hint_categories = 12                 # also how many skills the companion's prompt names before it names categories instead
+# typed_counts_as_approved = false         # file/network access granted inside a request: false = confirm what was understood
+#                                          # (click or typed answer); true = a typed request is itself the approval. Spoken
+#                                          # requests are always confirmed.
+# What goes into the skill audit log about files and programs: "full" (everything), "reduced" (without reads of the
+# system's own files) or "off". Runs, what they were granted and their network traffic are always recorded.
+# file_audit = "full"
+# file_audit_by_skill = { "skill-name" = "reduced" }   # for skills you have come to trust
+# max_script_workers = 4                   # Sandboxed commands running at once
+# find_programs = true                     # A command's program the system lacks (nvm, cargo, pipx, Homebrew, /opt) is looked up like your shell would; you are asked before the sandbox can see it
+# program_dirs = []                        # More folders to look in besides your PATH (absolute paths)
 
 [voice]
 # No apt/pip package exists for Rhubarb Lip Sync -- it's always a manual
@@ -232,6 +262,9 @@ default_seed = 5
 # enabled = ["en", "es-mx"]   # a detected `es` resolves to the configured `es-mx`
 # window = 5                  # recent user messages scored for auto-detection
 # margin = 0.25               # how clearly another language must lead before the turn language changes
+#
+# [language.profile]
+# gender = "neutral"          # the companion's grammatical gender: neutral, feminine or masculine
 
 # Piper has one voice per language: map language -> model file in voices_dir.
 # [voice.tts.local]

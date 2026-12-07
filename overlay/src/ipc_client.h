@@ -36,6 +36,10 @@ public:
     Q_INVOKABLE void sendAudioStreamStart(const QString &streamId);
     Q_INVOKABLE void sendAudioStreamChunk(const QString &streamId, int seq, const QByteArray &pcm16le);
     Q_INVOKABLE void sendAudioStreamEnd(const QString &streamId);
+    // The user's click on a permission question: "allow_once" | "always_allow" | "deny".
+    Q_INVOKABLE void sendPermissionResponse(const QString &requestId, const QString &decision);
+    // The user asks for the companion's running task(s) to stop (tray menu).
+    Q_INVOKABLE void sendTaskCancel();
 
 signals:
     void connectedChanged();
@@ -56,6 +60,14 @@ signals:
     void moodUpdateReceived(const QVariantMap &payload);
     void gestureReceived(const QVariantMap &payload);
     void configUpdateReceived(const QVariantMap &payload);
+    // request_id, kind, title, lines, choices, expires_in_s (see brain/skills/approval.py)
+    void permissionRequested(const QVariantMap &payload);
+    // That question is over, however it ended: request_id, decision, how
+    void permissionResolved(const QVariantMap &payload);
+    // A background task is working: task_id, description, percent (see brain/agents/manager.py)
+    void taskProgressReceived(const QVariantMap &payload);
+    // It ended: task_id, status (completed | failed | cancelled), summary, error
+    void taskCompleteReceived(const QVariantMap &payload);
 
 private slots:
     void onConnected();

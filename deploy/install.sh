@@ -41,6 +41,8 @@ check_apt_binary() {
 
 check_apt_binary blender blender
 check_apt_binary bwrap bubblewrap
+check_apt_binary slirp4netns slirp4netns
+check_apt_binary strace strace
 
 config_value() {
     # Reads one dotted key (e.g. "storage.workspace_dir") out of config.toml;
@@ -171,6 +173,8 @@ systemctl --user daemon-reload
 echo "-- ran: systemctl --user daemon-reload"
 echo "   enable with: systemctl --user enable --now deskmate-brain.service deskmate-status.service deskmate-backup.timer"
 echo "   (deskmate-overlay.service once overlay/build/deskmate_overlay has been built)"
+echo "-- the Admin app asks for an access token once per browser. Show it with:"
+echo "     ${VENV_PYTHON:-python3} -m brain.auth"
 echo "   (deskmate-resources-agent.service once you have written resources-agent.toml: docs/SPEC_RESOURCE_SIDECAR.md)"
 
 echo "   (optional: characters beyond the default are made on the Admin app's Personalities page; see README, First start)"

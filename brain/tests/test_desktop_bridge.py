@@ -28,7 +28,8 @@ from brain.presence.placement import Rect, ScreenInfo, WindowState
 
 HAS_SESSION_BUS = bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS"))
 HAS_LOGIN1_SESSION = (
-    bool(os.environ.get("XDG_SESSION_ID")) and shutil.which("busctl") is not None
+    bool(os.environ.get("XDG_SESSION_ID"))
+    and shutil.which("busctl") is not None
 )
 
 
@@ -79,7 +80,9 @@ async def test_on_transition_fires_only_on_actual_state_change():
     async def on_transition(old, new):
         transitions.append((old, new))
 
-    machine = PresenceStateMachine(idle_after_s=600, on_transition=on_transition)
+    machine = PresenceStateMachine(
+        idle_after_s=600, on_transition=on_transition
+    )
     await machine.update(_signals())  # still Active, no transition
     assert transitions == []
 
@@ -145,7 +148,9 @@ def test_parse_payload_no_window():
 # --- live D-Bus integration: KWin telemetry server ---------------------------
 
 
-@pytest.mark.skipif(not HAS_SESSION_BUS, reason="needs a live D-Bus session bus")
+@pytest.mark.skipif(
+    not HAS_SESSION_BUS, reason="needs a live D-Bus session bus"
+)
 @pytest.mark.asyncio
 async def test_service_receives_real_dbus_call_and_updates_presence():
     from jeepney import DBusAddress, new_method_call
@@ -165,7 +170,9 @@ async def test_service_receives_real_dbus_call_and_updates_presence():
     await asyncio.sleep(0.3)  # let it claim the bus name and start listening
 
     try:
-        addr = DBusAddress(object_path, bus_name=service_name, interface=service_name)
+        addr = DBusAddress(
+            object_path, bus_name=service_name, interface=service_name
+        )
         payload = json.dumps(
             {
                 "window": {
@@ -178,7 +185,13 @@ async def test_service_receives_real_dbus_call_and_updates_presence():
                     "desktop": 1,
                 },
                 "screens": [
-                    {"name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080}
+                    {
+                        "name": "DP-1",
+                        "x": 0,
+                        "y": 0,
+                        "width": 1920,
+                        "height": 1080,
+                    }
                 ],
             }
         )
@@ -202,7 +215,9 @@ async def test_service_receives_real_dbus_call_and_updates_presence():
             await run_task
 
 
-@pytest.mark.skipif(not HAS_SESSION_BUS, reason="needs a live D-Bus session bus")
+@pytest.mark.skipif(
+    not HAS_SESSION_BUS, reason="needs a live D-Bus session bus"
+)
 @pytest.mark.asyncio
 async def test_fake_screensaver_signal_source_updates_presence():
     """The real org.freedesktop.ScreenSaver name is owned by kwin_wayland
@@ -250,7 +265,9 @@ async def test_fake_screensaver_signal_source_updates_presence():
                     idle_after_s=600,
                     on_update=lambda *_: None,  # pyright: ignore[reportArgumentType]
                 )
-                watcher_task = asyncio.create_task(bridge._run_screensaver_watcher())
+                watcher_task = asyncio.create_task(
+                    bridge._run_screensaver_watcher()
+                )
 
                 msg = await asyncio.wait_for(
                     queue.get(), timeout=2
@@ -278,7 +295,9 @@ async def test_fake_screensaver_signal_source_updates_presence():
 # --- live D-Bus integration: real login1 session (SYSTEM bus) ---------------
 
 
-@pytest.mark.skipif(not HAS_LOGIN1_SESSION, reason="needs XDG_SESSION_ID and busctl")
+@pytest.mark.skipif(
+    not HAS_LOGIN1_SESSION, reason="needs XDG_SESSION_ID and busctl"
+)
 @pytest.mark.asyncio
 async def test_real_login1_idle_hint_signal_updates_presence():
     """No fake service needed here, unlike ScreenSaver -- SetIdleHint is a

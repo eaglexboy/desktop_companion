@@ -105,7 +105,9 @@ async def test_extract_visemes_parses_mouth_cues_from_mocked_output(
         return _FakeProc()
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-    frames = await lipsync.extract_visemes(tmp_path / "speech.wav", dialog_text="hello")
+    frames = await lipsync.extract_visemes(
+        tmp_path / "speech.wav", dialog_text="hello"
+    )
 
     assert frames == [
         VisemeFrame(start_s=0.0, end_s=0.1, shape_key="viseme_X"),
@@ -133,7 +135,8 @@ async def test_real_rhubarb_on_silence_produces_rest_viseme(tmp_path):
 
 
 @pytest.mark.skipif(
-    not (HAS_RHUBARB and HAS_PIPER), reason="needs both rhubarb and piper on PATH"
+    not (HAS_RHUBARB and HAS_PIPER),
+    reason="needs both rhubarb and piper on PATH",
 )
 @pytest.mark.asyncio
 async def test_real_piper_to_rhubarb_end_to_end(tmp_path):
@@ -165,7 +168,8 @@ async def test_real_piper_to_rhubarb_end_to_end(tmp_path):
     assert frames[0].start_s == 0.0
     # frames should be in non-decreasing chronological order
     assert all(
-        frames[i].start_s <= frames[i + 1].start_s for i in range(len(frames) - 1)
+        frames[i].start_s <= frames[i + 1].start_s
+        for i in range(len(frames) - 1)
     )
 
 
@@ -199,7 +203,9 @@ async def test_recognizer_flag_is_passed_to_rhubarb(monkeypatch, tmp_path):
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
     wav = tmp_path / "x.wav"
     wav.write_bytes(b"RIFF")
-    await RhubarbLipSync("rhubarb").extract_visemes(wav)  # default: the fast recognizer
+    await RhubarbLipSync("rhubarb").extract_visemes(
+        wav
+    )  # default: the fast recognizer
     assert seen["args"][seen["args"].index("-r") + 1] == "phonetic"
     await RhubarbLipSync("rhubarb", "pocketSphinx").extract_visemes(wav)
     assert seen["args"][seen["args"].index("-r") + 1] == "pocketSphinx"

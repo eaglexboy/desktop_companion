@@ -4,7 +4,8 @@
 import { $, esc, fmtClock, getJSON } from "./util.js";
 import { on } from "./bus.js";
 import { valueAt } from "./series.js";
-import { GIGABYTE, MEGABYTE } from "./units.js";
+import { systemPanel } from "./system.js";
+import { GIGABYTE, MEGABYTE, percent } from "./units.js";
 
 const SERIES_VARS = ["--s1", "--s2", "--s3", "--s4", "--s5"];
 const MARGIN = { l: 68, r: 12, t: 10, b: 28 };
@@ -314,11 +315,7 @@ function processTile(r, now) {
       ? '<span class="trend muted">no trend yet</span>'
       : `<span class="trend${rising ? " up" : ""}">${c >= 0 ? "+" : "−"}${esc(mb(Math.abs(c)))} / ${Math.max(1, Math.round(r.window_s / 3_600))} h</span>`;
   const rows = [
-    meter(
-      "CPU",
-      r.cpu_pct ?? 0,
-      r.cpu_pct == null ? "—" : `${Math.round(r.cpu_pct)}%`,
-    ),
+    meter("CPU", r.cpu_pct ?? 0, r.cpu_pct == null ? "—" : percent(r.cpu_pct)),
   ];
   if (r.gpu_mb)
     rows.push(
@@ -345,7 +342,7 @@ function gpuTile(r, now) {
     meter(
       "busy",
       r.gpu_util_pct ?? 0,
-      r.gpu_util_pct == null ? "—" : `${Math.round(r.gpu_util_pct)}%`,
+      r.gpu_util_pct == null ? "—" : percent(r.gpu_util_pct),
     ),
   ];
   if (r.gpu_temp_c != null)
@@ -391,7 +388,8 @@ function renderNow(d) {
         .concat(
           rows.filter((r) => isCard(r.proc)).map((r) => gpuTile(r, d.now)),
         );
-      return `<div class="res-host"><h3>${esc(h)}${down}</h3><div class="res-grid">${tiles.join("") || '<span class="muted">no samples yet</span>'}</div></div>`;
+      const system = systemPanel(h, (d.resource_system || {})[h], d.now, src);
+      return `<div class="res-host"><h3>${esc(h)}${down}</h3>${system}<div class="res-grid">${tiles.join("") || '<span class="muted">no samples yet</span>'}</div></div>`;
     })
     .join("");
   $("resourceNow").innerHTML =

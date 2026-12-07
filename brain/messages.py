@@ -2,68 +2,27 @@
 English is the source of truth and the fallback; a missing key or language
 falls back to English and is logged once. `es-mx` entries override `es`,
 which overrides nothing else: lookup goes exact tag, primary language, English.
-Adding a language is adding one table here.
+The lines are the `[messages]` table of each `locales/<tag>.toml`.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from brain.language import normalize_language, primary_language
+from brain.locales import LOCALES
 
 logger = logging.getLogger("deskmate.messages")
 
-CATALOGUE: dict[str, dict[str, str | tuple[str, ...]]] = {
-    "en": {
-        "greet.return.welcome": "Welcome back! Good {part}.",
-        "greet.return.hey": "Hey, you're back!",
-        "greet.return.ready": "Good {part}! Ready when you are.",
-        "greet.reveal": "Welcome back! While you were away, I decided to try out a new look. What do you think?",
-        "personality.loaded": "Hi, I'm {name}.",
-        "part.morning": "morning",
-        "part.afternoon": "afternoon",
-        "part.evening": "evening",
-        "lang.accented": "I don't have a native voice for {language} yet, so I'll speak it with an accent.",
-        "lang.no_voice": "I can read and write {language}, but I don't have a voice for it yet.",
-        "lang.pinned": "Okay, I'll talk to you in {language} from now on.",
-        "lang.auto": "Okay, I'll follow whichever language you use.",
-        "lang.unknown": "I don't know a language called {value!r}.",
-        "lang.current": "Talking in {language}; pinned: {pinned}.",
-        "stt.english_only": "My speech recognition is English-only, so I can't understand {language} by voice yet. You can still type to me.",
-        "transcribe.heading": "Here's what {file} says: {text}",
-        "transcribe.saved": "I've written down {file}. The transcript is saved next to it as {saved}.",
-        "transcribe.unsaved": "I've written down {file}, but I couldn't save the transcript next to it.",
-        "transcribe.empty": "I didn't hear any speech in {file}.",
-        "transcribe.failed": "I couldn't transcribe {file}.",
-        "transcribe.missing": "I can't find an audio file at {file}. Give me its full path.",
-    },
-    "es": {
-        "greet.return.welcome": "¡Qué bueno verte de nuevo! Buen{part_suffix}.",
-        "greet.return.hey": "¡Hola, ya volviste!",
-        "greet.return.ready": "¡Buen{part_suffix}! Lista para cuando quieras.",
-        "greet.reveal": "¡Bienvenido de vuelta! Mientras no estabas, decidí probar un nuevo look. ¿Qué te parece?",
-        "personality.loaded": "Hola, soy {name}.",
-        "part.morning": "os días",
-        "part.afternoon": "as tardes",
-        "part.evening": "as noches",
-        "lang.accented": "Todavía no tengo una voz nativa para {language}, así que lo voy a hablar con acento.",
-        "lang.no_voice": "Puedo leer y escribir en {language}, pero todavía no tengo voz para ese idioma.",
-        "lang.pinned": "Listo, de ahora en adelante te hablo en {language}.",
-        "lang.auto": "Listo, voy a seguir el idioma que uses.",
-        "lang.unknown": "No conozco un idioma llamado {value!r}.",
-        "lang.current": "Estoy hablando en {language}; fijado: {pinned}.",
-        "stt.english_only": "Mi reconocimiento de voz solo entiende inglés, así que todavía no puedo entender {language} por voz. Pero puedes escribirme.",
-        "transcribe.heading": "Esto dice {file}: {text}",
-        "transcribe.saved": "Ya transcribí {file}. La transcripción quedó guardada junto al audio como {saved}.",
-        "transcribe.unsaved": "Transcribí {file}, pero no pude guardar la transcripción junto al audio.",
-        "transcribe.empty": "No escuché ninguna voz en {file}.",
-        "transcribe.failed": "No pude transcribir {file}.",
-        "transcribe.missing": "No encuentro un audio en {file}. Dame la ruta completa.",
-    },
-    "es-mx": {
-        "greet.return.hey": "¡Ey, ya regresaste!",
-        "greet.return.ready": "¡Buen{part_suffix}! Aquí ando, lista cuando quieras.",
-    },
+GENDERED: dict[str, dict[str, dict[str, str]]] = {
+    tag: data["gendered_lines"]
+    for tag, data in LOCALES.items()
+    if "gendered_lines" in data
+}
+
+CATALOGUE: dict[str, dict[str, str]] = {
+    tag: data["messages"] for tag, data in LOCALES.items() if "messages" in data
 }
 
 
@@ -78,11 +37,25 @@ _warned: set[tuple[str, str]] = set()
 
 def _lookup(language: str, key: str) -> str | None:
     tag = normalize_language(language) or language
+    own, user = _genders()
     for candidate in (tag, primary_language(tag)):
+        variants = GENDERED.get(candidate, {}).get(key, {})
+        for name in (f"self_{own}", f"user_{user}"):
+            if name in variants:
+                return variants[name]
         value = CATALOGUE.get(candidate, {}).get(key)
-        if isinstance(value, str):
+        if value is not None:
             return value
     return None
+
+
+# The companion's gender and the user's ("feminine", "masculine" or "neutral").
+_genders: Callable[[], tuple[str, str]] = lambda: ("neutral", "neutral")
+
+
+def set_gender_source(source: Callable[[], tuple[str, str]]) -> None:
+    global _genders
+    _genders = source
 
 
 def message(lang: str, key: str, /, **values: object) -> str:
@@ -107,3 +80,35 @@ def message(lang: str, key: str, /, **values: object) -> str:
             "part": _lookup(lang, f"part.{values['part']}") or values["part"],
         }
     return template.format(**values)
+
+
+# --- what the overlay shows ---------------------------------------------------
+# Questions, menus and other fixed text on screen are in the pinned language, or
+# the home language when none is pinned: unlike a spoken reply, they should not
+# change each time detection does.
+
+_interface: Callable[[], str] = lambda: "en"
+
+
+def set_interface_language(source: Callable[[], str]) -> None:
+    global _interface
+    _interface = source
+
+
+def interface_language() -> str:
+    return _interface()
+
+
+def ui(key: str, /, **values: object) -> str:
+    """The line `key` for the screen."""
+    return message(interface_language(), key, **values)
+
+
+def templates(language: str, prefix: str) -> dict[str, str]:
+    """Every line under `prefix`, by the rest of its key, with the placeholders
+    left for whoever shows it to fill."""
+    return {
+        key.removeprefix(prefix): _lookup(language, key) or english
+        for key, english in CATALOGUE["en"].items()
+        if key.startswith(prefix)
+    }

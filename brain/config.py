@@ -85,8 +85,9 @@ class ServerConfig(StrictModel):
     host: str = "127.0.0.1"
     port: int = 8765
     allowed_origins: list[str] = Field(default_factory=list)
-    # Reserved for a future network/remote-access auth mechanism -- not consumed yet.
+    # The access token every client presents (brain/auth.py); blank = auth_token in the user's config directory.
     auth_token_file: str = ""
+    # Reserved for a future network/remote-access feature -- not consumed yet.
     tls_cert: str = ""
     tls_key: str = ""
 
@@ -103,9 +104,13 @@ class LLMLocalConfig(StrictModel):
     base_url: str
     model: str
     timeout_s: float = 30.0
-    # Reserved for a future inference-concurrency governor -- parsed now,
-    # not consumed yet.
-    max_parallel_slots: int = 1
+    # How many requests the local server really handles at once (brain/capacity.py). One is always the
+    # companion's; agents share the rest, so with 1 no agent runs beside the companion.
+    max_parallel_slots: int = Field(default=1, ge=1)
+    # While the companion is idle (no turn, nobody typing or talking, no speech) an agent may borrow its slot.
+    # The moment the companion is needed the agent's request is cut off and repeated later, so the companion
+    # never waits; what the agent loses is that one request.
+    lend_companion_slot: bool = True
     # The model's context window in tokens. Skills (and, later, session compaction) size themselves from it,
     # so set it to the real value for the loaded/selected model. The same field exists on every backend.
     context_tokens: int = Field(default=8192, ge=512)
@@ -127,9 +132,11 @@ class LLMCloudConfig(StrictModel):
     model: str
     api_key: str
     timeout_s: float = 60.0
-    # Reserved for a future inference-concurrency governor -- parsed now,
-    # not consumed yet.
-    max_concurrency: int = 4
+    # Requests at once (brain/capacity.py): one is kept for the companion, agents share the rest.
+    max_concurrency: int = Field(default=4, ge=1)
+    # Agents wait when more than this many requests, or tokens, went to this provider in the last minute. 0 = no limit.
+    requests_per_minute: int = Field(default=0, ge=0)
+    tokens_per_minute: int = Field(default=0, ge=0)
     # The model's context window in tokens. Skills (and, later, session compaction) size themselves from it,
     # so set it to the real value for the loaded/selected model. The same field exists on every backend.
     context_tokens: int = Field(default=8192, ge=512)
@@ -421,6 +428,9 @@ class VoiceConfig(StrictModel):
     lipsync_recognizer: Literal["phonetic", "pocketSphinx"] = "phonetic"
 
 
+Gender = Literal["neutral", "feminine", "masculine"]
+
+
 class LanguageProfileConfig(StrictModel):
     """The active character's language fields (ADR_MULTI_LANGUAGE_CHAT 2.6).
     They live here until personality profiles ship; a profile file will carry
@@ -436,6 +446,8 @@ class LanguageProfileConfig(StrictModel):
         default=None, ge=0, le=100
     )  # None = global
     voice_languages: list[str] = Field(default_factory=list)  # informational
+    # The companion's grammatical gender, for languages that mark one.
+    gender: Gender = "neutral"
 
     @field_validator("home")
     @classmethod
@@ -591,6 +603,9 @@ class AppearanceConfig(StrictModel):
         return self
 
 
+FileAudit = Literal["full", "reduced", "off"]
+
+
 class SkillsConfig(StrictModel):
     """What the companion may *do* (brain/skills/). With `enabled = false` the
     model just talks and every reply is plain dialogue."""
@@ -612,11 +627,29 @@ class SkillsConfig(StrictModel):
     max_active_skills: int = Field(default=1, ge=1, le=5)
     search_top_k: int = Field(default=5, ge=1, le=20)
     winner_margin: float = Field(default=1.5, ge=1.0)
-    max_auto_candidates: int = Field(default=3, ge=1, le=10)
     max_hint_categories: int = Field(default=12, ge=0, le=50)
+    # File and network access the user grants inside a request ("you may search the web"): off = the companion shows
+    # what it understood and waits for a click or typed answer; on = a typed request is itself the approval. A spoken
+    # request is always confirmed. Used by PermissionBroker.approve_in_advance; it applies once requests start tasks (Phase 2).
+    typed_counts_as_approved: bool = False
+    # How much of what a sandboxed skill does with files and programs goes into the audit log (brain/skills/trace.py):
+    # "full" everything; "reduced" without reads of the system's own files; "off" nothing. Runs, grants and network
+    # traffic are always recorded. `file_audit_by_skill` overrides it for skills you have come to trust.
+    file_audit: FileAudit = "full"
+    file_audit_by_skill: dict[str, FileAudit] = Field(default_factory=dict)
     # Reserved for the Track 1 script pipelines in docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md
     # -- parsed now, not consumed yet.
     max_script_workers: int = Field(default=4, ge=1)
+    # A command whose program the system does not have (one installed with nvm, cargo, pipx, Homebrew or in /opt)
+    # is looked up as the user's own shell would, and the user is asked before the sandbox can see it
+    # (brain/skills/programs.py). false = only the system's own programs run.
+    find_programs: bool = True
+    # More folders to look in, besides the user's PATH. Absolute paths.
+    program_dirs: list[str] = Field(default_factory=list)
+
+    def file_audit_for(self, skill: str | None) -> FileAudit:
+        """The level for a run of `skill`; None (no skill) gets the general one."""
+        return self.file_audit_by_skill.get(skill or "", self.file_audit)
 
 
 class ResourceSource(StrictModel):
@@ -676,6 +709,49 @@ class StatusConfig(StrictModel):
     resources: ResourcesConfig = Field(default_factory=ResourcesConfig)
 
 
+class AgentsConfig(StrictModel):
+    """Tasks the companion hands to an agent (brain/agents/). Each task has its
+    own budgets; an agent runs a skill's commands only through the sandbox and
+    the permission questions."""
+
+    enabled: bool = True
+    max_turns: int = Field(default=25, ge=1, le=100)  # model requests per task
+    max_tokens: int = Field(
+        default=200_000, ge=1_000
+    )  # for the whole task, estimated: every request's prompt plus reply
+    # The longest reply one model request may give. A final answer is the long one.
+    reply_tokens: int = Field(default=3_000, ge=500, le=16_000)
+    timeout_s: float = Field(
+        default=300.0, ge=10.0
+    )  # per task; time waiting for the user's answer does not count
+    # How long one of a task's model requests may take, instead of the provider's `timeout_s`: its
+    # conversation and answers are far longer than a chat reply's, which that limit is set for.
+    request_timeout_s: float = Field(default=180.0, ge=10.0)
+    # Where an agent's model requests go: "auto" is the best cloud provider if routing allows it, else the
+    # local server; "local" never leaves this machine; "cloud" needs a cloud provider (else the local one).
+    backend: Literal["auto", "local", "cloud"] = "auto"
+    max_running: int = Field(
+        default=2, ge=1, le=16
+    )  # tasks at once (they also share the model's slots)
+    # A task may split a job that is clearly several jobs into a plan of tasks that wait for each other.
+    plans: bool = True
+    # Tasks waiting for one of those places. They are rows in the task store, not suspended coroutines, so a
+    # long queue costs no memory; past this many a new task is refused.
+    max_queued: int = Field(default=16, ge=0, le=256)
+    # When a task is expected to take longer than this the companion says so as it starts it (0 = never).
+    notify_over_s: float = Field(default=60.0, ge=0.0)
+    # What one plan of several tasks may add up to. `timeout_s` above still limits each task by itself.
+    plan_max_tasks: int = Field(default=8, ge=1, le=32)
+    plan_max_turns: int = Field(default=150, ge=1)
+    plan_max_tokens: int = Field(default=1_200_000, ge=1_000)
+    plan_max_chain_s: float = Field(
+        default=1_800.0, ge=0.0
+    )  # longest chain of tasks; 0 = no limit
+    plan_timeout_s: float = Field(
+        default=0.0, ge=0.0
+    )  # the whole plan, likewise; 0 = only the tasks' own limits
+
+
 class Settings(StrictModel):
     general: GeneralConfig = Field(default_factory=GeneralConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -688,6 +764,7 @@ class Settings(StrictModel):
     appearance: AppearanceConfig = Field(default_factory=AppearanceConfig)
     status: StatusConfig = Field(default_factory=StatusConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
     language: LanguageConfig = Field(default_factory=LanguageConfig)
 
     # --- Derived paths (storage.workspace_dir = ephemeral scratch,
@@ -741,6 +818,15 @@ class Settings(StrictModel):
         return self.deploy_dir / "logs"
 
     @property
+    def skill_audit_dir(self) -> Path:
+        return self.logs_dir / "skill_audit"
+
+    @property
+    def skill_env_path(self) -> Path:
+        """The values given to skills (keys, addresses): private, outside config.toml."""
+        return self.deploy_dir / "skill_env.json"
+
+    @property
     def skills_dir(self) -> Path:
         return (
             Path(self.skills.dir).expanduser()
@@ -773,6 +859,30 @@ def _default_config_path() -> Path:
         "XDG_CONFIG_HOME", str(Path.home() / ".config")
     )
     return Path(xdg_config_home) / "deskmate" / "config.toml"
+
+
+def load_service_environment() -> list[str]:
+    """Gives a command run by hand the variables the services get from
+    `status.env` in the user's deskmate config directory (the unit files'
+    EnvironmentFile), so that a config with `env:` references validates in a
+    plain shell too. Variables already set win. Returns the names added; the
+    services never call this, systemd does the same for them."""
+    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    try:
+        lines = (Path(config_home) / "deskmate" / "status.env").read_text()
+    except OSError:
+        return []
+    added = []
+    for line in lines.splitlines():
+        name, found, value = line.strip().partition("=")
+        name, value = name.strip(), value.strip()
+        if not found or not name.isidentifier() or name in os.environ:
+            continue  # blank, comment, malformed, or already set
+        if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ[name] = value
+        added.append(name)
+    return added
 
 
 def _load_and_validate(path: Path) -> Settings:

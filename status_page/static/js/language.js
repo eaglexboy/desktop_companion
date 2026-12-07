@@ -10,6 +10,7 @@ import { esc } from "./util.js";
 /**
  * @typedef {object} Profile
  * @property {string} home
+ * @property {string} gender
  * @property {number} fluency
  * @property {Record<string, number>} fluency_by_language
  * @property {number | null} code_switching
@@ -55,6 +56,7 @@ const ui = {
   save: el("lgSave", HTMLButtonElement),
   problems: el("lgProblems"),
   home: el("lgHome", HTMLInputElement),
+  gender: el("lgGender", HTMLSelectElement),
   fluency: el("lgFluency", HTMLInputElement),
   fluencyOut: el("lgFluencyOut"),
   voiceLanguages: el("lgVoiceLanguages", HTMLInputElement),
@@ -116,6 +118,7 @@ function readForm() {
       : (view?.settings.code_switching ?? 0),
     profile: {
       home: tag(ui.home.value),
+      gender: ui.gender.value,
       fluency: num(ui.fluency.value, 100),
       fluency_by_language: byLanguage,
       code_switching: ui.useGlobalCs.checked ? null : num(ui.cs.value, 0),
@@ -133,6 +136,7 @@ function writeForm(doc) {
   ui.native.value = String(doc.native_threshold);
   ui.floor.value = String(doc.wording_floor);
   ui.home.value = doc.profile.home;
+  ui.gender.value = doc.profile.gender ?? "neutral";
   ui.fluency.value = String(doc.profile.fluency);
   ui.voiceLanguages.value = doc.profile.voice_languages.join(", ");
   rows = Object.entries(doc.profile.fluency_by_language).map(
@@ -336,6 +340,7 @@ export function initLanguage() {
   };
   for (const input of [
     ui.home,
+    ui.gender,
     ui.fluency,
     ui.voiceLanguages,
     ui.useGlobalCs,

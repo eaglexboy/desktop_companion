@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from brain import auth
 from brain.config import Settings
 from status_page import app as status_app
 from status_page import resources
@@ -155,12 +156,20 @@ async def test_the_sampler_names_each_series_by_its_source_and_reports_an_unreac
             raise OSError("refused")
         if "junk" in url:
             raise TypeError("rows is not a list")
-        return [
-            {"proc": "llm", "pid": 4, "anon_mb": 70.0},
-            {"proc": "gpu card", "gpu_mb": 9.0},
-        ]
+        return {
+            "rows": [
+                {"proc": "llm", "pid": 4, "anon_mb": 70.0},
+                {"proc": "gpu card", "gpu_mb": 9.0},
+            ],
+            # one source reports its totals, the other is an older sidecar without them
+            **(
+                {"system": {"cpu_pct": 12.5, "junk": "x"}}
+                if url == "http://up"
+                else {}
+            ),
+        }
 
-    monkeypatch.setattr(resources, "fetch_rows", fetch)
+    monkeypatch.setattr(resources, "fetch_samples", fetch)
     sampler = resources.Sampler(
         path,
         {
@@ -184,6 +193,21 @@ async def test_the_sampler_names_each_series_by_its_source_and_reports_an_unreac
     assert sampler.status["box"]["ok"] is True
     assert sampler.status["gone"] == {"ok": False, "error": "OSError: refused"}
     assert sampler.status["odd"]["ok"] is False
+    assert sampler.system == {"box": {"cpu_pct": 12.5}}
+    assert [p[1] for p in resources.recent_cpu(path)["box"]] == [12.5]
+
+
+def test_only_well_typed_system_fields_are_kept():
+    assert resources.clean_system(None) is None
+    assert resources.clean_system({"cpu_pct": "high"}) is None
+    assert resources.clean_system(
+        {
+            "cpu_pct": float("nan"),
+            "cpu_model": "x",
+            "core_pct": [1, "<b>"],
+            "temps": [{"label": "Core 0", "c": 40}, {"label": "bad"}],
+        }
+    ) == {"cpu_model": "x", "temps": [{"label": "Core 0", "c": 40}]}
 
 
 def test_the_status_page_reads_nothing_that_is_specific_to_an_os():
@@ -232,7 +256,12 @@ def settings(tmp_path, monkeypatch) -> Settings:
 
 
 def _client() -> TestClient:
-    return TestClient(status_app.app, base_url="http://127.0.0.1:8780")
+    token = auth.load_or_create_token(status_app._settings())
+    return TestClient(
+        status_app.app,
+        base_url="http://127.0.0.1:8780",
+        headers=auth.bearer_headers(token),
+    )
 
 
 def test_the_history_route_validates_and_serves(settings):

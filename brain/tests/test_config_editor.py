@@ -261,3 +261,15 @@ def test_only_real_secrets_are_hidden(cfg):
     # "context_tokens" is a number of tokens, not a credential.
     assert _field(d, "llm", "local", "context_tokens")["secret"] is False
     assert _field(d, "llm", "local", "context_tokens")["locked"] is False
+
+
+@pytest.mark.parametrize("name", ["file_audit", "file_audit_by_skill"])
+def test_how_much_is_audited_is_shown_but_not_editable(cfg, name):
+    assert _field(ce.describe(cfg), "skills", name)["locked"] is True
+
+
+def test_a_setting_that_widens_skill_access_is_shown_but_not_editable(cfg):
+    field = _field(ce.describe(cfg), "skills", "typed_counts_as_approved")
+    assert field["value"] is False and field["locked"] is True
+    assert "config.toml" in field["locked_reason"]
+    assert _field(ce.describe(cfg), "skills", "max_pinned")["locked"] is False

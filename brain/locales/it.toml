@@ -1,0 +1,20 @@
+# Italian.
+
+name = "Italian"
+native_name = "italiano"
+priority = 40
+grammatical_gender = true  # speakers and listeners are marked for gender
+codes = ["ita"]
+
+# What speakers of this language call languages, besides each `name`.
+[language_names]
+italiano = "it"
+
+# Telling this language apart in typed text.
+[identify]
+stopwords = [
+    "che", "ciao", "come", "con", "cosa", "del", "di", "e", "gli", "grazie",
+    "il", "io", "la", "le", "lo", "ma", "mi", "mio", "molto", "nel", "no",
+    "noi", "non", "per", "sono", "sì", "tu", "tuo", "un", "una", "è",
+]
+accents = "àèìòù"

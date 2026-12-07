@@ -1,0 +1,7 @@
+# Japanese.
+
+name = "Japanese"
+native_name = "日本語"
+priority = 60
+codes = ["jpn"]
+script = '[぀-ヿ]'

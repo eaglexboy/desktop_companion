@@ -1,0 +1,9 @@
+# Hebrew.
+
+name = "Hebrew"
+native_name = "עברית"
+priority = 100
+grammatical_gender = true  # speakers and listeners are marked for gender
+codes = ["heb"]
+rtl = true
+script = '[֐-׿]'

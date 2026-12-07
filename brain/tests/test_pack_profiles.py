@@ -30,13 +30,18 @@ def test_the_only_shipped_profile_is_the_supported_source():
         "quaternius"
     ]  # every other pack is the user's, in their deploy directory
     roles = {
-        r for p in shipped for sec in ("roles", "extras") for r in p.data.get(sec, {})
+        r
+        for p in shipped
+        for sec in ("roles", "extras")
+        for r in p.data.get(sec, {})
     }
     assert roles <= pp.KNOWN_ROLES
 
 
 def test_with_only_the_supported_source_the_base_roles_are_all_there_is():
-    with pp.use_profiles([json.loads((pp.PACKS_DIR / "quaternius.json").read_text())]):
+    with pp.use_profiles(
+        [json.loads((pp.PACKS_DIR / "quaternius.json").read_text())]
+    ):
         assert set(al.library_roles()) == {
             "idle",
             "talk",
@@ -46,7 +51,9 @@ def test_with_only_the_supported_source_the_base_roles_are_all_there_is():
             "celebrate",
         }
         assert al.library_extras() == {}
-        assert al.mixamo_derived_clips({"Stand_Up", "Burpee"}) == []  # no recipe for it
+        assert (
+            al.mixamo_derived_clips({"Stand_Up", "Burpee"}) == []
+        )  # no recipe for it
         assert al.chair_sit_clips() == {
             "Sitting_Enter",
             "Sitting_Idle_Loop",
@@ -74,13 +81,20 @@ def test_with_only_the_supported_source_the_base_roles_are_all_there_is():
         (profile(clips=[{"match": "X"}]), "options (an object)"),
         (profile(clips=[{"options": {}}]), "match"),
         (
-            profile(clips=[{"match": "X", "options": {"extract": [{"trim": [1, 2]}]}}]),
+            profile(
+                clips=[
+                    {"match": "X", "options": {"extract": [{"trim": [1, 2]}]}}
+                ]
+            ),
             "extract needs a name",
         ),
         (
             profile(
                 clips=[
-                    {"match": "X", "options": {"extract": [{"name": "Y", "speed": 2}]}}
+                    {
+                        "match": "X",
+                        "options": {"extract": [{"name": "Y", "speed": 2}]},
+                    }
                 ]
             ),
             "unknown option 'speed'",
@@ -99,7 +113,9 @@ def test_with_only_the_supported_source_the_base_roles_are_all_there_is():
             "made twice",
         ),
         (
-            profile(derived=[{"name": "D", "options": {"compose": [["A", 0]]}}]),
+            profile(
+                derived=[{"name": "D", "options": {"compose": [["A", 0]]}}]
+            ),
             "[clip, repeat]",
         ),
         (
@@ -120,7 +136,8 @@ def test_every_problem_is_listed_at_once():
     with pytest.raises(pp.ProfileError) as info:
         pp.validate(
             profile(
-                roles={"nope": ["A"]}, clips=[{"match": "X", "options": {"bad": 1}}]
+                roles={"nope": ["A"]},
+                clips=[{"match": "X", "options": {"bad": 1}}],
             )
         )
     text = str(info.value)
@@ -135,7 +152,10 @@ def test_roles_options_and_conversion_follow_the_profiles_not_the_code():
         roles={"greet": ["Hello_One"], "sleep": ["Nap_Loop"]},
         extras={"greet": ["Hello_Two"]},
         clips=[
-            {"match": "Hello*", "options": {"variants": True, "blend_ref": "@stand"}},
+            {
+                "match": "Hello*",
+                "options": {"variants": True, "blend_ref": "@stand"},
+            },
             {"match": "Hello_Two", "options": {"variants": False}},
             {"match": ["Nap_Loop"], "options": {"loop": True, "mirror": False}},
         ],
@@ -164,9 +184,9 @@ def test_roles_options_and_conversion_follow_the_profiles_not_the_code():
         nap = al.mixamo_clip_defaults("Nap_Loop")
         assert nap["loop"] and not nap["mirror"] and nap["extract"] == []
         assert al.mixamo_clip_defaults("Something_Else") == pp.BASE_OPTIONS
-        assert [d["name"] for d in al.mixamo_derived_clips({"Nap_Loop", "Get_Up"})] == [
-            "Nap_Down"
-        ]
+        assert [
+            d["name"] for d in al.mixamo_derived_clips({"Nap_Loop", "Get_Up"})
+        ] == ["Nap_Down"]
         assert (
             al.mixamo_derived_clips({"Nap_Loop"}) == []
         )  # a recipe needs every clip it names
@@ -192,12 +212,19 @@ def test_a_clip_that_is_a_roles_own_clip_and_an_extra_is_one_option_not_two():
     )
     with pp.use_profiles([shipped, keep]):
         picked = al.pick_clips(both)
-        assert picked == {"workout": "Pushup_Workout", "workout.alt1": "Crunch_Workout"}
+        assert picked == {
+            "workout": "Pushup_Workout",
+            "workout.alt1": "Crunch_Workout",
+        }
 
 
 def test_a_clip_options_copy_can_be_changed_without_changing_the_profile():
     with pp.use_profiles(
-        [profile(clips=[{"match": "X", "options": {"extract": [{"name": "Y"}]}}])]
+        [
+            profile(
+                clips=[{"match": "X", "options": {"extract": [{"name": "Y"}]}}]
+            )
+        ]
     ):
         first = al.mixamo_clip_defaults("X")
         first["extract"].append({"name": "Z"})
@@ -221,7 +248,9 @@ def test_profiles_are_layered_the_last_ones_preferences_first():
             }
         ],
         time_scale={"idle": 2.5},
-        derived=[{"name": "D", "requires": ["A"], "options": {"compose": ["A"]}}],
+        derived=[
+            {"name": "D", "requires": ["A"], "options": {"compose": ["A"]}}
+        ],
     )
     mine = profile(
         "mine",
@@ -247,7 +276,9 @@ def test_profiles_are_layered_the_last_ones_preferences_first():
             "Shipped_Wave",
         )  # the user's choice first
         assert al.library_roles()["angry"] == ("Shipped_Angry",)
-        assert al.library_extras()["greet"] == ("My_Bow",)  # disabled in every role
+        assert al.library_extras()["greet"] == (
+            "My_Bow",
+        )  # disabled in every role
         assert al.mixamo_clip_defaults("Other")["mirror"] is False
         assert (
             al.mixamo_clip_defaults("Keep_This")["mirror"] is True
@@ -276,27 +307,37 @@ def write_profile(deploy: Path, name: str, data) -> Path:
 
 @pytest.mark.real_profiles
 def test_the_users_profiles_are_read_from_the_deploy_directory(tmp_path):
-    write_profile(tmp_path, "mine", profile("mine", roles={"greet": ["My_Wave"]}))
+    write_profile(
+        tmp_path, "mine", profile("mine", roles={"greet": ["My_Wave"]})
+    )
     try:
         pp.configure(tmp_path)
         assert al.pick_clips({"My_Wave"}) == {"greet": "My_Wave"}
         assert {p.name for p in pp.merged().profiles} >= {"quaternius", "mine"}
         info = models.profiles_in_use(tmp_path)
         assert {e["name"]: e["user"] for e in info["profiles"]}["mine"] is True
-        assert {e["name"]: e["user"] for e in info["profiles"]}["quaternius"] is False
+        assert {e["name"]: e["user"] for e in info["profiles"]}[
+            "quaternius"
+        ] is False
         assert info["problems"] == []
     finally:
         pp.configure(None)
-    assert al.pick_clips({"My_Wave"}) == {}  # not this install's: nothing uses it
+    assert (
+        al.pick_clips({"My_Wave"}) == {}
+    )  # not this install's: nothing uses it
 
 
 @pytest.mark.real_profiles
 def test_a_broken_profile_is_skipped_and_the_rest_still_work(tmp_path, capsys):
     write_profile(
-        tmp_path, "broken", '{"format": 1, "name": "broken", "roles": {"nope": ["A"]}'
+        tmp_path,
+        "broken",
+        '{"format": 1, "name": "broken", "roles": {"nope": ["A"]}',
     )
     write_profile(tmp_path, "typo", profile("typo", roles={"nope": ["A"]}))
-    write_profile(tmp_path, "good", profile("good", roles={"greet": ["Good_Wave"]}))
+    write_profile(
+        tmp_path, "good", profile("good", roles={"greet": ["Good_Wave"]})
+    )
     try:
         pp.configure(tmp_path)
         assert al.pick_clips({"Good_Wave"}) == {"greet": "Good_Wave"}
@@ -304,7 +345,9 @@ def test_a_broken_profile_is_skipped_and_the_rest_still_work(tmp_path, capsys):
             "idle": "Idle_Loop"
         }  # the shipped ones too
         problems = pp.merged().problems
-        assert len(problems) == 2 and any("cannot be read" in p for p in problems)
+        assert len(problems) == 2 and any(
+            "cannot be read" in p for p in problems
+        )
         assert any("'nope' is not a role" in p for p in problems)
         assert capsys.readouterr().err.count("animation profile skipped") == 2
     finally:
@@ -313,15 +356,20 @@ def test_a_broken_profile_is_skipped_and_the_rest_still_work(tmp_path, capsys):
 
 @pytest.mark.real_profiles
 def test_a_profile_that_changes_is_read_again(tmp_path):
-    path = write_profile(tmp_path, "mine", profile("mine", roles={"greet": ["One"]}))
+    path = write_profile(
+        tmp_path, "mine", profile("mine", roles={"greet": ["One"]})
+    )
     try:
         pp.configure(tmp_path)
         assert al.library_roles()["greet"][0] == "One"
-        path.write_text(json.dumps(profile("mine", roles={"greet": ["Two", "Three"]})))
+        path.write_text(
+            json.dumps(profile("mine", roles={"greet": ["Two", "Three"]}))
+        )
         assert al.library_roles()["greet"][:2] == ("Two", "Three")
         path.unlink()
         assert (
-            "greet" not in al.library_roles() or al.library_roles()["greet"][0] != "Two"
+            "greet" not in al.library_roles()
+            or al.library_roles()["greet"][0] != "Two"
         )
     finally:
         pp.configure(None)
@@ -330,7 +378,9 @@ def test_a_profile_that_changes_is_read_again(tmp_path):
 # --- installing and carrying --------------------------------------------------------------------
 
 
-def test_add_profile_checks_it_and_will_not_overwrite_without_being_told(tmp_path):
+def test_add_profile_checks_it_and_will_not_overwrite_without_being_told(
+    tmp_path,
+):
     deploy = tmp_path / "deploy"
     source = tmp_path / "mine.json"
     source.write_text(json.dumps(profile("mine", roles={"greet": ["My_Wave"]})))

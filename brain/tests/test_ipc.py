@@ -5,6 +5,7 @@ through it)."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, cast
 
@@ -453,33 +454,81 @@ def test_speech_finished_invokes_callback():
     assert received == [("desktop_primary", "utt_1")]
 
 
-# --- reserved V2+ events: recognized, no-op, never crash -----------------------
+# --- permission questions (brain/skills/approval.py) -------------------------------
 
 
-def test_reserved_event_is_a_recognized_noop():
-    hub = OverlayHub(_settings())
+def _send(ws, event, payload):
+    ws.send_json({"type": event, "timestamp": time.time(), "payload": payload})
+
+
+@pytest.mark.parametrize(
+    ("client_type", "heard"),
+    [("overlay", [("r1", "allow_once")]), ("something_else", [])],
+)
+def test_only_an_overlay_can_answer_and_only_with_a_known_decision(
+    client_type, heard
+):
+    answers, finished = [], []
+
+    async def on_permission_response(request_id, decision):
+        answers.append((request_id, decision))
+
+    async def on_speech_finished(_client_id, utterance_id):
+        finished.append(utterance_id)
+
+    hub = OverlayHub(
+        _settings(),
+        on_permission_response=on_permission_response,
+        on_speech_finished=on_speech_finished,
+    )
     client = TestClient(_app(hub))
     with client.websocket_connect(
         "/ws/overlay", headers={"host": DEFAULT_HOST_HEADER}
     ) as ws:
-        ws.send_json(_hello("desktop_primary"))
+        hello = _hello("desktop_primary")
+        hello["payload"]["client_type"] = client_type
+        ws.send_json(hello)
         ws.receive_json()
-        ws.send_json(
-            {
-                "type": "agent_permission_response",
-                "timestamp": time.time(),
-                "payload": {"task_id": "t_1", "decision": "allow_once"},
-            }
+        for bad in (
+            {"task_id": "t_1", "decision": "allow_once"},
+            {"request_id": "r0", "decision": "yes"},
+        ):
+            _send(ws, "agent_permission_response", bad)
+        _send(
+            ws,
+            "agent_permission_response",
+            {"request_id": "r1", "decision": "allow_once"},
         )
         # connection must still be alive and usable afterward
-        ws.send_json(
-            {
-                "type": "speech_finished",
-                "timestamp": time.time(),
-                "payload": {"utterance_id": "utt_1"},
-            }
-        )
+        _send(ws, "speech_finished", {"utterance_id": "utt_1"})
         ws.close()
+
+    assert answers == heard and finished == ["utt_1"]
+
+
+@pytest.mark.parametrize(
+    ("client_type", "stops"), [("overlay", 1), ("something_else", 0)]
+)
+def test_only_an_overlay_can_stop_the_running_tasks(client_type, stops):
+    stopped = []
+
+    async def on_task_cancel():
+        stopped.append(1)
+
+    hub = OverlayHub(_settings(), on_task_cancel=on_task_cancel)
+    client = TestClient(_app(hub))
+    with client.websocket_connect(
+        "/ws/overlay", headers={"host": DEFAULT_HOST_HEADER}
+    ) as ws:
+        hello = _hello("desktop_primary")
+        hello["payload"]["client_type"] = client_type
+        ws.send_json(hello)
+        ws.receive_json()
+        _send(ws, "task_cancel", {"client_id": "desktop_primary"})
+        _send(ws, "task_cancel", {})  # malformed: ignored, connection lives
+        _send(ws, "speech_finished", {"utterance_id": "u"})
+        ws.close()
+    assert len(stopped) == stops
 
 
 def test_unknown_event_type_does_not_crash_connection():
@@ -720,3 +769,47 @@ def test_hot_reload_asset_strips_look_spec_and_warnings():
     assert "look_spec" not in entry
     assert "warnings" not in entry
     assert entry["glb_filename"] == "look-v1.glb"
+
+
+def test_an_answer_gets_through_while_a_chat_turn_is_in_progress():
+    """A turn may be waiting for the very answer that follows it."""
+    heard: list[str] = []
+    answered = asyncio.Event()
+
+    async def on_user_text_input(_client_id, text):
+        if text == "first":
+            await answered.wait()
+        heard.append(text)
+
+    async def on_typed_answer(text):
+        if text != "yes":
+            return False
+        answered.set()
+        return True
+
+    hub = OverlayHub(
+        _settings(),
+        on_user_text_input=on_user_text_input,
+        on_typed_answer=on_typed_answer,
+    )
+    with (
+        TestClient(_app(hub)) as client,
+        client.websocket_connect(
+            "/ws/overlay", headers={"host": DEFAULT_HOST_HEADER}
+        ) as ws,
+    ):
+        hello = _hello("desktop_primary")
+        hello["payload"]["client_type"] = "overlay"
+        ws.send_json(hello)
+        ws.receive_json()
+        for text in ("first", "second", "yes"):
+            _send(
+                ws,
+                "user_text_input",
+                {"text": text, "client_id": "desktop_primary"},
+            )
+        for _ in range(200):
+            if len(heard) == 2:
+                break
+            time.sleep(0.01)
+    assert heard == ["first", "second"]  # in order; the answer was no turn

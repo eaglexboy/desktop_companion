@@ -204,7 +204,7 @@ def test_vocal_cues_are_rewritten_per_language():
 
 def test_messages_fall_back_es_mx_to_es_to_english():
     assert message("es_MX", "greet.return.hey") == "¡Ey, ya regresaste!"
-    assert message("es-mx", "greet.reveal").startswith("¡Bienvenido")
+    assert message("es-mx", "greet.reveal").startswith("¡Qué bueno")
     assert message("es-mx", "greet.return.welcome", part="morning") == (
         "¡Qué bueno verte de nuevo! Buenos días."
     )
@@ -603,6 +603,7 @@ def test_profile_describe_reports_the_characters_language_settings():
         "wording_floor": 20,
         "code_switching": 20,
         "voice_languages": [],
+        "gender": "neutral",
     }
 
 
@@ -653,3 +654,26 @@ def test_mixed_message_gets_a_reminder_next_to_it_only_when_it_helps():
     assert (
         turn.reply_reminder("es-mx", "Y que crees que te pueda ayudar?") == ""
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Start a background task: use curl to summarize https://example.com",
+        "Can you open ~/notes/com/a.md for me",
+    ],
+)
+def test_addresses_and_stray_words_do_not_make_english_foreign(text):
+    resolver = LanguageResolver("en", known=["en", "es-mx"])
+    assert resolver.observe(text) == "en"
+    assert "pt" not in dict(identify_text(text))
+
+
+def test_only_the_languages_in_use_are_switched_to():
+    german = "ich habe das nicht und was ist mit dir"
+    assert LanguageResolver("en").observe(german) == "de"
+    limited = LanguageResolver("en", known=["en", "es-mx"], initial="pt")
+    assert limited.current == "en"
+    assert limited.observe(german) == "en"
+    assert limited.observe("hola", reported=("pt", 0.99)) == "en"
+    assert limited.observe("que me puedes decir de esto") == "es-mx"

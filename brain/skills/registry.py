@@ -40,6 +40,7 @@ class Param:
     description: str
     enum: tuple[str, ...] | None = None  # string restricted to these values
     required: bool = True
+    max_chars: int = MAX_STRING_ARG  # longer text is refused
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,9 @@ class SkillRegistry:
     ) -> None:
         self._skills: dict[str, Skill] = {}
         self._disabled = disabled or set()
+        # Names that stay on whatever `disabled` says, for as long as this says so: set by the daemon
+        # while an imported skill is enabled, because those are reached through them.
+        self.keep_on: Callable[[], frozenset[str]] = frozenset
         self.max_actions = max_actions
         # In-memory usage counters for the status page (reset on restart).
         self._stats: dict[str, dict[str, Any]] = {}
@@ -78,13 +82,16 @@ class SkillRegistry:
     def register(self, skill: Skill) -> None:
         self._skills[skill.name] = skill
 
+    def _off(self, name: str) -> bool:
+        return name in self._disabled and name not in self.keep_on()
+
     @property
     def enabled(self) -> list[Skill]:
-        return [s for n, s in self._skills.items() if n not in self._disabled]
+        return [s for n, s in self._skills.items() if not self._off(n)]
 
     def get(self, name: str) -> Skill | None:
         skill = self._skills.get(name)
-        return None if skill is None or name in self._disabled else skill
+        return None if skill is None or self._off(name) else skill
 
     def _stat(self, name: str) -> dict[str, Any]:
         return self._stats.setdefault(
@@ -106,7 +113,7 @@ class SkillRegistry:
             out.append(
                 {
                     "name": name,
-                    "enabled": name not in self._disabled,
+                    "enabled": not self._off(name),
                     "signature": skill.signature(),
                     "description": skill.description,
                     "params": [
@@ -165,7 +172,7 @@ class SkillRegistry:
                 raise SkillError(
                     f"argument {p.name!r} must be one of {list(p.enum)}"
                 )
-            if len(value) > MAX_STRING_ARG:
+            if len(value) > p.max_chars:
                 raise SkillError(f"argument {p.name!r} is too long")
             clean[p.name] = value
         return clean

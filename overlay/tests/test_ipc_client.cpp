@@ -17,19 +17,21 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QTemporaryFile>
 #include <QTest>
 #include <QWebSocket>
 #include <QWebSocketServer>
 
-namespace {
-QByteArray makeEnvelope(const QString &type, const QJsonObject &payload)
+namespace
 {
-    QJsonObject obj;
-    obj["type"] = type;
-    obj["timestamp"] = 1718000000.0;
-    obj["payload"] = payload;
-    return QJsonDocument(obj).toJson(QJsonDocument::Compact);
-}
+    QByteArray makeEnvelope(const QString &type, const QJsonObject &payload)
+    {
+        QJsonObject obj;
+        obj["type"] = type;
+        obj["timestamp"] = 1718000000.0;
+        obj["payload"] = payload;
+        return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    }
 }
 
 class TestIpcClient : public QObject
@@ -37,9 +39,11 @@ class TestIpcClient : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase();
     void init();
     void cleanup();
 
+    void presentsTheAccessTokenWhenConnecting();
     void sendsWellFormedHelloOnConnect();
     void parsesWelcomeIntoSignal();
     void parsesSetPositionEvent();
@@ -48,6 +52,9 @@ private slots:
     void sendsUserTextInputEnvelope();
     void sendsAudioStreamChunkAsBinaryFollowingJsonHeader();
     void ignoresUnknownEventTypes();
+    void parsesPermissionQuestionsAndTheirEnd();
+    void sendsPermissionResponseEnvelope();
+    void parsesTaskEventsAndSendsCancel();
 
 private:
     QString nextTextMessage(int timeoutMs = 2000);
@@ -58,7 +65,21 @@ private:
     IpcClient *m_client = nullptr;
     QStringList m_receivedText;
     QList<QByteArray> m_receivedBinary;
+    QTemporaryFile m_tokenFile;
 };
+
+void TestIpcClient::initTestCase()
+{
+    QVERIFY(m_tokenFile.open());
+    m_tokenFile.write("test-access-token\n");
+    m_tokenFile.flush();
+    qputenv("DESKMATE_AUTH_TOKEN_FILE", m_tokenFile.fileName().toUtf8());
+}
+
+void TestIpcClient::presentsTheAccessTokenWhenConnecting()
+{
+    QCOMPARE(m_serverSocket->request().rawHeader("Authorization"), QByteArray("Bearer test-access-token"));
+}
 
 void TestIpcClient::init()
 {
@@ -67,15 +88,15 @@ void TestIpcClient::init()
 
     m_server = new QWebSocketServer(QStringLiteral("fake-brain"), QWebSocketServer::NonSecureMode, this);
     QVERIFY(m_server->listen(QHostAddress::LocalHost, 0));
-    connect(m_server, &QWebSocketServer::newConnection, this, [this]() {
+    connect(m_server, &QWebSocketServer::newConnection, this, [this]()
+            {
         m_serverSocket = m_server->nextPendingConnection();
         // Wired the instant the connection exists -- see the file header
         // comment for why this can't wait until the test body runs.
         connect(m_serverSocket, &QWebSocket::textMessageReceived, this,
                 [this](const QString &msg) { m_receivedText.append(msg); });
         connect(m_serverSocket, &QWebSocket::binaryMessageReceived, this,
-                [this](const QByteArray &msg) { m_receivedBinary.append(msg); });
-    });
+                [this](const QByteArray &msg) { m_receivedBinary.append(msg); }); });
 
     m_client = new IpcClient(this);
     m_client->connectToBrain(QStringLiteral("127.0.0.1"), m_server->serverPort(), QStringLiteral("test_client"));
@@ -252,6 +273,64 @@ void TestIpcClient::ignoresUnknownEventTypes()
     m_serverSocket->sendTextMessage(QString::fromUtf8(makeEnvelope("agent_task_progress", QJsonObject())));
     QTest::qWait(200);
     QVERIFY(m_client->isConnected());
+}
+
+void TestIpcClient::parsesPermissionQuestionsAndTheirEnd()
+{
+    QVERIFY(!nextTextMessage().isEmpty()); // drain hello
+
+    QSignalSpy asked(m_client, &IpcClient::permissionRequested);
+    QSignalSpy over(m_client, &IpcClient::permissionResolved);
+    QJsonObject question;
+    question["request_id"] = "r1";
+    question["lines"] = QJsonArray{"Use the internet (any site)"};
+    m_serverSocket->sendTextMessage(QString::fromUtf8(makeEnvelope("agent_permission_request", question)));
+    QJsonObject end;
+    end["request_id"] = "r1";
+    end["how"] = "timeout";
+    m_serverSocket->sendTextMessage(QString::fromUtf8(makeEnvelope("agent_permission_resolved", end)));
+
+    QTRY_COMPARE(over.count(), 1);
+    QCOMPARE(asked.count(), 1);
+    QCOMPARE(asked.at(0).at(0).toMap().value("lines").toList().size(), 1);
+    QCOMPARE(over.at(0).at(0).toMap().value("how").toString(), QStringLiteral("timeout"));
+}
+
+void TestIpcClient::sendsPermissionResponseEnvelope()
+{
+    QVERIFY(!nextTextMessage().isEmpty()); // drain hello
+
+    m_client->sendPermissionResponse(QStringLiteral("r1"), QStringLiteral("allow_once"));
+
+    const QJsonObject obj = QJsonDocument::fromJson(nextTextMessage().toUtf8()).object();
+    QCOMPARE(obj.value("type").toString(), QStringLiteral("agent_permission_response"));
+    const QJsonObject payload = obj.value("payload").toObject();
+    QCOMPARE(payload.value("request_id").toString(), QStringLiteral("r1"));
+    QCOMPARE(payload.value("decision").toString(), QStringLiteral("allow_once"));
+}
+
+void TestIpcClient::parsesTaskEventsAndSendsCancel()
+{
+    QVERIFY(!nextTextMessage().isEmpty()); // drain hello
+
+    QSignalSpy progress(m_client, &IpcClient::taskProgressReceived);
+    QSignalSpy complete(m_client, &IpcClient::taskCompleteReceived);
+    QJsonObject p;
+    p["task_id"] = "task_1";
+    p["description"] = "run echo";
+    m_serverSocket->sendTextMessage(QString::fromUtf8(makeEnvelope("agent_task_progress", p)));
+    QJsonObject c;
+    c["task_id"] = "task_1";
+    c["status"] = "completed";
+    m_serverSocket->sendTextMessage(QString::fromUtf8(makeEnvelope("agent_task_complete", c)));
+    QTRY_COMPARE(complete.count(), 1);
+    QCOMPARE(progress.count(), 1);
+    QCOMPARE(progress.at(0).at(0).toMap().value("description").toString(), QStringLiteral("run echo"));
+
+    m_client->sendTaskCancel();
+    const QJsonObject obj = QJsonDocument::fromJson(nextTextMessage().toUtf8()).object();
+    QCOMPARE(obj.value("type").toString(), QStringLiteral("task_cancel"));
+    QVERIFY(obj.value("payload").toObject().contains("client_id"));
 }
 
 QTEST_MAIN(TestIpcClient)

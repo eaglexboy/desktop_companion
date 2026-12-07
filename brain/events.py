@@ -43,7 +43,9 @@ class EventBus:
         self._buffer: deque[dict[str, Any]] = deque(maxlen=backlog)
         self._seq = itertools.count(1)
         self._lock = threading.Lock()
-        self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = []
+        self._subscribers: list[
+            tuple[asyncio.AbstractEventLoop, asyncio.Queue]
+        ] = []
 
     def emit(
         self,
@@ -68,7 +70,9 @@ class EventBus:
                     loop.call_soon_threadsafe(self._offer, queue, event)
                 except RuntimeError:  # that subscriber's loop is closed
                     pass
-        except Exception:  # noqa: BLE001, S110 -- observation must never break the brain, and logging here could recurse
+        except (
+            Exception
+        ):  # noqa: BLE001, S110 -- observation must never break the brain, and logging here could recurse
             pass
 
     @staticmethod
@@ -102,7 +106,10 @@ bus = EventBus()
 
 
 def emit(
-    type_: str, payload: dict[str, Any] | None = None, *, turn: str | None = None
+    type_: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    turn: str | None = None,
 ) -> None:
     bus.emit(type_, payload, turn=turn)
 

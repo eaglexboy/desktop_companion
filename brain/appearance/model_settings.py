@@ -415,7 +415,10 @@ def save_face(deploy_dir: Path, body: str, face: Any) -> dict:
 
 
 def alignment_spec(
-    deploy_dir: Path, body: str, settings: dict, items: dict | None = None
+    deploy_dir: Path,
+    body: str,
+    settings: dict | None,
+    items: dict | None = None,
 ) -> LookSpec:
     """A look of `body` with one item in every socket it carries (the item with a placement in
     `settings` where there is one), for a throwaway build that shows what is off on this model.
@@ -454,7 +457,7 @@ def alignment_spec(
     caps = core._read_json(core.caps_path(model)) or {}
     return LookSpec(
         base_template=body,
-        has_face=bool(caps.get("capabilities", {}).get("has_face", False)),
+        has_face=core.model_has_face(model, caps.get("capabilities")),
         palette=PaletteSpec(
             primary="#4A90D9",
             secondary="#FFFFFF",

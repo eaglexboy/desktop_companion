@@ -45,8 +45,11 @@ Both components interact with the Brain daemon strictly through open contracts: 
 * The canvas smoothly interpolates its screen position over `duration_ms` using ease-out motion curves.
 * **Evasion Motion (`move`):** While translating across coordinates ($\Delta(x, y) > 0$), the client triggers the `move` animation action for the duration of the translation, transitioning back into the active idle upon arrival. If the active model lacks a `move` clip, it falls back to a procedural lean/squash in the direction of travel.
 
+### Text on screen
+The overlay holds no translations. Its own text (input bar, tray menu and tooltip) arrives as `config.ui` in `welcome` and `config_update`, keyed without the `overlay.` prefix of the brain's language files, and the brain sends `config_update` again when the language of the screen changes. A permission question (`agent_permission_request`) carries `title` and `lines` already written in that language, with `labels` for its buttons and hint and `rtl` to mirror the prompt. English built into the QML shows only until the brain has said. KDE shortcut names stay in English.
+
 ### 3. Dual Speech & Lip Sync Playback
-Speech is delivered as complete or sentence-chunked utterance payloads (`speech`):
+Speech is delivered as complete or sentence-chunked utterance payloads (`speech`). `reply_rtl` lays the speech bubble out right-to-left; the brain decides it from the reply's language, and the overlay keeps no list of its own:
 ```json
 {
   "utterance_id": "utt_123",
@@ -55,6 +58,9 @@ Speech is delivered as complete or sentence-chunked utterance payloads (`speech`
   "wav_path": "<deploy_dir>/scratch/utt_123.wav",
   "audio_url": "/audio/utt_123.wav",
   "text": "Hello! How can I help you?",
+  "language": "en",
+  "reply_language": "en",
+  "reply_rtl": false,
   "delivery": "animated",
   "visemes": [
     {"start_s": 0.00, "end_s": 0.08, "shape_key": "viseme_X"},
@@ -198,8 +204,11 @@ When the client attempts to mount a new `.glb` container received via `hot_reloa
   ```
 
 ### 3. Events Summary
-* **Daemon $\to$ Client:** `welcome`, `chat_response`, `set_position`, `speech`, `hot_reload_asset`, `status_update`, `mood_update`, `play_gesture`, `config_update`.
-* **Client $\to$ Daemon:** `hello`, `user_text_input`, `audio_stream_start`, `audio_stream_chunk`, `audio_stream_end`, `asset_swap_result`, `speech_finished`, `interaction_state`.
+* **Daemon $\to$ Client:** `welcome`, `chat_response`, `set_position`, `speech`, `hot_reload_asset`, `status_update`, `mood_update`, `play_gesture`, `config_update`, `agent_permission_request`, `agent_permission_resolved`, `agent_task_progress`, `agent_task_complete` (while an agent works the brain sends `status_update` `thinking`, which shows the thinking pose, and `idle` afterwards; the overlay keeps the latest `agent_task_progress` description for its tray menu, which then offers "Stop the task").
+* **Client $\to$ Daemon:** `hello`, `user_text_input`, `audio_stream_start`, `audio_stream_chunk`, `audio_stream_end`, `asset_swap_result`, `speech_finished`, `interaction_state`, `agent_permission_response`, `task_cancel` (`{client_id}`: stop every running task and take the companion back).
+
+### 4. Permission Questions
+A client shows each `agent_permission_request` and returns the user's explicit choice. It must: offer only the listed `choices`; draw all text as plain text; never let a key press aimed elsewhere or a click made as the question appeared answer it; not allow approval before every line has been visible; show the question even when the avatar is hidden; keep it on screen until it is answered or `agent_permission_resolved` arrives (there is no expiry), and drop it on disconnect (open questions are sent again on reconnect). The user may instead type the answer into the input bar. Reference: `overlay/qml/PermissionPrompt.qml`.
 
 ---
 

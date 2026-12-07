@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from brain.config import (
     LogLevel,
     Settings,
     TTSConfig,
+    load_service_environment,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -609,3 +611,28 @@ def test_reload_handler_matches_the_watched_file_whether_watchdog_gives_str_or_b
     assert not handler._matches(
         str(tmp_path / "other.toml")
     ) and not handler._matches(os.fsencode(tmp_path / "other.toml"))
+
+
+def test_commands_run_by_hand_get_the_variables_the_services_are_given(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "deskmate").mkdir()
+    (tmp_path / "deskmate" / "status.env").write_text(
+        "# a comment\n; another\n\nPLAIN=abc=def\nQUOTED='q v'\n"
+        "ALREADY=from-file\nnot a line\n"
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("ALREADY", "from-shell")
+    # registered with monkeypatch so that what the call adds is removed again
+    for name in ("PLAIN", "QUOTED"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+    assert load_service_environment() == ["PLAIN", "QUOTED"]
+    assert os.environ["PLAIN"] == "abc=def" and os.environ["QUOTED"] == "q v"
+    assert os.environ["ALREADY"] == "from-shell"
+
+
+def test_a_missing_environment_file_adds_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert load_service_environment() == []

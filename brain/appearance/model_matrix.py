@@ -6,6 +6,7 @@ lacks, and the gaps that leave a body still.
 from __future__ import annotations
 
 from pathlib import Path
+
 from blender.animation_library import (
     chair_sit_clips,
     library_contents,
@@ -13,12 +14,11 @@ from blender.animation_library import (
     library_gaps,
     library_support,
 )
+from brain.appearance import models as core
 from brain.appearance.spec import (
     hold_reason,
     load_templates_catalog,
 )
-
-from brain.appearance import models as core
 
 
 @core._with_profiles

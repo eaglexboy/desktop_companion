@@ -1,0 +1,7 @@
+# Korean.
+
+name = "Korean"
+native_name = "한국어"
+priority = 70
+codes = ["kor"]
+script = '[가-힯ᄀ-ᇿ]'

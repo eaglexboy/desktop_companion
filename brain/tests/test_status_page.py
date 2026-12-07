@@ -12,6 +12,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from brain import auth
 from brain.config import Settings
 from status_page import app as status_app
 
@@ -44,7 +45,12 @@ def settings(tmp_path, monkeypatch) -> Settings:
 
 
 def _client() -> TestClient:
-    return TestClient(status_app.app, base_url="http://127.0.0.1:8780")
+    token = auth.load_or_create_token(status_app._settings())
+    return TestClient(
+        status_app.app,
+        base_url="http://127.0.0.1:8780",
+        headers=auth.bearer_headers(token),
+    )
 
 
 def test_rejects_foreign_host_header(settings):
@@ -461,7 +467,7 @@ def test_nothing_but_the_build_routes_can_change_anything(settings):
     for route in status_app.app.routes:
         methods = getattr(route, "methods", None) or set()
         path = getattr(route, "path", "")
-        if methods - {"GET", "HEAD"}:
+        if methods - {"GET", "HEAD"} and path != status_app.LOGIN_PATH:
             assert path.startswith(status_app.WRITE_PREFIXES), path
 
 
@@ -1029,6 +1035,41 @@ def _node(tmp_path, source: str) -> dict:
     return json.loads(result.stdout)
 
 
+def test_the_markdown_renderer_shows_structure_but_never_markup_from_the_text(
+    tmp_path,
+):
+    from pathlib import Path
+
+    module = (Path(status_app.STATIC_DIR) / "js" / "markdown.js").as_uri()
+    out = _node(
+        tmp_path,
+        f"""
+import {{ renderMarkdown }} from {json.dumps(module)};
+const text = [
+  "# Title", "", "Some **bold** and `a<b>` and [site](https://example.com/x?a=1&b=2).", "",
+  "- one", "  - nested", "- two", "", "1. first", "2. second", "",
+  "```sh", "pip install <x> && run", "```", "",
+  "| a | b |", "|---|---|", "| 1 | 2 |", "",
+  "<script>alert(1)</script> <img src=x onerror=alert(2)>", "",
+  "[bad](javascript:alert(3)) ![pic](https://example.com/p.png)",
+].join("\\n");
+console.log(JSON.stringify({{ html: renderMarkdown(text) }}));
+""",
+    )["html"]
+    assert "<h3>Title</h3>" in out and "<b>bold</b>" in out
+    assert "<code>a&lt;b&gt;</code>" in out
+    assert '<a href="https://example.com/x?a=1&amp;b=2"' in out
+    assert "<ul><li>one<ul><li>nested</li></ul></li><li>two</li></ul>" in out
+    assert "<ol><li>first</li><li>second</li></ol>" in out
+    assert "pip install &lt;x&gt; &amp;&amp; run" in out
+    assert "<table" in out and "<td>1</td>" in out
+    # nothing from the source became markup, a script address is no link, an image is not loaded
+    assert "<script" not in out and "<img" not in out
+    assert "onerror=alert(2)" in out  # shown as text
+    assert 'href="javascript' not in out and "<a href" in out
+    assert "[pic]" in out and "p.png" not in out
+
+
 def test_the_html_helper_escapes_by_default(tmp_path):
     from pathlib import Path
 
@@ -1218,10 +1259,11 @@ def test_model_settings_writes_need_the_guards_and_fit_the_size_limit(
 
 def test_nothing_outside_the_writing_pages_can_change_anything(settings):
     for route in status_app.app.routes:
-        if isinstance(route, APIRoute) and (route.methods or set()) - {
-            "GET",
-            "HEAD",
-        }:
+        if (
+            isinstance(route, APIRoute)
+            and route.path != status_app.LOGIN_PATH  # only sets a cookie
+            and (route.methods or set()) - {"GET", "HEAD"}
+        ):
             assert route.path.startswith(
                 (
                     "/api/build/",
@@ -1229,6 +1271,12 @@ def test_nothing_outside_the_writing_pages_can_change_anything(settings):
                     "/api/language/",
                     "/api/config/",
                     "/api/personalities",
+                    "/api/skill-permissions",
+                    "/api/agent-tasks/",
+                    "/api/agent-plans/",
+                    "/api/skill-import",
+                    "/api/skill-updates",
+                    "/api/skill-settings",
                 )
             ), route.path
     assert (
@@ -1624,3 +1672,174 @@ def test_the_personalities_page_is_in_the_companion_group(settings):
     ]
     assert 'data-tab="personalities"' in companion
     assert 'id="tab-personalities"' in html
+
+
+def test_saved_permissions_can_be_seen_and_only_taken_back(settings, brain):
+    client = _client()
+    client.get("/api/skill-permissions")
+    assert brain.calls[-1] == ("GET", "/api/skills/permissions", None)
+    client.delete("/api/skill-permissions", headers=WRITE_HEADERS)
+    assert brain.calls[-1] == ("DELETE", "/api/skills/permissions", None)
+    client.delete(
+        "/api/skill-permissions/repo/git?tool=filesystem_read&target=%2Fa%20b",
+        headers=WRITE_HEADERS,
+    )
+    assert brain.calls[-1][1] == (
+        "/api/skills/repo/git/permissions?tool=filesystem_read&target=%2Fa+b"
+    )
+    client.delete(
+        "/api/skill-permissions/*?tool=step_program&target=grep",
+        headers=WRITE_HEADERS,
+    )  # a program allowed for any skill
+    assert brain.calls[-1][1] == (
+        "/api/skills/*/permissions?tool=step_program&target=grep"
+    )
+    calls = len(brain.calls)
+    for path in ("repo", "repo/a/b", "repo/%2E%2E", "..%2F..%2Fx/y"):
+        answer = client.delete(
+            f"/api/skill-permissions/{path}", headers=WRITE_HEADERS
+        )
+        assert answer.status_code in (404, 405), path
+    assert client.delete("/api/skill-permissions").status_code == 403
+    for method in ("POST", "PUT"):  # nothing can be given from here
+        assert (
+            client.request(
+                method, "/api/skill-permissions", headers=WRITE_HEADERS
+            ).status_code
+            == 405
+        )
+    assert len(brain.calls) == calls
+
+
+def test_tasks_can_be_seen_and_only_stopped_from_the_page(settings, brain):
+    client = _client()
+    client.get("/api/agent-tasks")
+    assert brain.calls[-1] == ("GET", "/api/tasks", None)
+    client.get("/api/agent-tasks/task_0123abcd")
+    assert brain.calls[-1][1] == "/api/tasks/task_0123abcd"
+    client.post("/api/agent-tasks/task_0123abcd/cancel", headers=WRITE_HEADERS)
+    assert brain.calls[-1] == ("POST", "/api/tasks/task_0123abcd/cancel", None)
+    calls = len(brain.calls)
+    for path in ("task_x", "..%2Fx", "task_0123abcd%2F..%2F..%2Fx"):
+        assert client.get(f"/api/agent-tasks/{path}").status_code in (404, 405)
+        answer = client.post(
+            f"/api/agent-tasks/{path}/cancel", headers=WRITE_HEADERS
+        )
+        assert answer.status_code in (404, 405), path
+    assert (
+        client.post("/api/agent-tasks/task_0123abcd/cancel").status_code == 403
+    )
+    for method in (
+        "PUT",
+        "DELETE",
+    ):  # nothing can be started or removed from here
+        assert (
+            client.request(
+                method, "/api/agent-tasks/task_0123abcd", headers=WRITE_HEADERS
+            ).status_code
+            == 405
+        )
+    assert len(brain.calls) == calls
+
+
+def test_plans_can_be_seen_and_only_stopped_from_the_page(settings, brain):
+    client = _client()
+    client.get("/api/agent-plans")
+    assert brain.calls[-1] == ("GET", "/api/plans", None)
+    client.get("/api/agent-plans/plan_0123abcd")
+    assert brain.calls[-1][1] == "/api/plans/plan_0123abcd"
+    client.post("/api/agent-plans/plan_0123abcd/cancel", headers=WRITE_HEADERS)
+    assert brain.calls[-1] == ("POST", "/api/plans/plan_0123abcd/cancel", None)
+    calls = len(brain.calls)
+    for path in ("plan_x", "task_0123abcd", "plan_0123abcd%2F..%2Fx"):
+        assert client.get(f"/api/agent-plans/{path}").status_code in (404, 405)
+        answer = client.post(
+            f"/api/agent-plans/{path}/cancel", headers=WRITE_HEADERS
+        )
+        assert answer.status_code in (404, 405), path
+    assert (
+        client.post("/api/agent-plans/plan_0123abcd/cancel").status_code == 403
+    )
+    assert len(brain.calls) == calls
+
+
+def test_skills_can_be_looked_at_and_imported_only_through_the_named_routes(
+    settings, brain
+):
+    client = _client()
+    body = {"url": "https://github.com/anthropics/skills.git"}
+    assert (
+        client.post("/api/skill-import/preview", json=body).status_code == 403
+    )
+    client.post("/api/skill-import/preview", json=body, headers=WRITE_HEADERS)
+    assert brain.calls[-1][:2] == ("POST", "/api/skills/import/preview")
+    pick = {"preview_id": "abc", "skills": [{"id": "pdf"}]}
+    client.post("/api/skill-import/install", json=pick, headers=WRITE_HEADERS)
+    assert brain.calls[-1][:2] == ("POST", "/api/skills/import")
+    assert client.post("/api/skill-settings", json={}).status_code == 403
+    client.post(
+        "/api/skill-settings",
+        json={"skill": "a/b", "name": "X_KEY", "value": "v"},
+        headers=WRITE_HEADERS,
+    )
+    assert brain.calls[-1][:2] == ("POST", "/api/skills/settings")
+    client.get("/api/skill-settings?skill=a/b")
+    assert brain.calls[-1][1] == "/api/skills/settings?skill=a%2Fb"
+    assert client.get("/api/skill-settings?skill=").status_code == 400
+    assert client.post("/api/skill-updates/check").status_code == 403
+    client.post("/api/skill-updates/check", json={}, headers=WRITE_HEADERS)
+    assert brain.calls[-1][:2] == ("POST", "/api/skills/updates/check")
+    client.post(
+        "/api/skill-updates/preview",
+        json={"skills": ["a/b"]},
+        headers=WRITE_HEADERS,
+    )
+    assert brain.calls[-1][:2] == ("POST", "/api/skills/updates/preview")
+    client.get("/api/skill-hub/search?q=firecrawl&safe=false")
+    assert brain.calls[-1][0] == "GET"
+    assert brain.calls[-1][1].startswith(
+        "/api/skills/hub/search?hub=clawhub&q=firecrawl"
+    )
+    assert client.get("/api/skill-hub/search?q=" + "x" * 300).status_code == 400
+    client.post(
+        "/api/skill-import/preview",
+        json={"hub": "clawhub", "refs": ["a/b"]},
+        headers=WRITE_HEADERS,
+    )
+    assert brain.calls[-1][2] == {"hub": "clawhub", "refs": ["a/b"]}
+    client.get("/api/skill-import/0123abcd4567/detail?skill=docs/pdf")
+    assert brain.calls[-1][0] == "GET"
+    assert brain.calls[-1][1].startswith(
+        "/api/skills/import/0123abcd4567/detail?skill=docs%2Fpdf"
+    )
+    assert client.get("/api/skill-import/..x/detail?skill=a").status_code == 404
+    client.delete("/api/skill-import/0123abcd4567", headers=WRITE_HEADERS)
+    assert brain.calls[-1][:2] == ("DELETE", "/api/skills/import/0123abcd4567")
+    calls = len(brain.calls)
+    bad = client.delete("/api/skill-import/..%2Fx", headers=WRITE_HEADERS)
+    assert bad.status_code in (404, 405) and len(brain.calls) == calls
+
+
+def test_the_tasks_panel_is_on_the_skills_page(settings):
+    html = _client().get("/").text
+    assert 'id="tasksTable"' in html and 'id="tasksNote"' in html
+
+
+def test_db_rows_marks_right_to_left_messages(settings):
+    conn = sqlite3.connect(settings.personality_db_path)
+    conn.executescript("""
+        CREATE TABLE interactions(id INTEGER PRIMARY KEY, ts REAL, role TEXT, text TEXT, provider TEXT, escalated INT, language TEXT);
+        CREATE TABLE reply_raw(interaction_id INTEGER PRIMARY KEY, raw TEXT NOT NULL);
+        CREATE TABLE memories(id INTEGER PRIMARY KEY, ts REAL, note TEXT);
+        CREATE TABLE agent_state(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE traits(name TEXT PRIMARY KEY, value REAL);
+        CREATE TABLE mood(name TEXT PRIMARY KEY, value REAL);
+        INSERT INTO interactions(id, ts, role, text, language) VALUES
+            (1, 1, 'user', 'שלום', 'he'), (2, 2, 'assistant', 'hi', 'es-mx'), (3, 3, 'user', 'old', NULL);
+        """)
+    conn.commit()
+    conn.close()
+
+    rows = {m["id"]: m for m in status_app._db_rows(settings)["interactions"]}
+
+    assert [rows[i]["rtl"] for i in (1, 2, 3)] == [True, False, False]

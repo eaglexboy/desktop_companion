@@ -7,7 +7,10 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from brain.agents.manager import TaskManager
 from brain.appearance.preview import PreviewStore
+from brain.auth import TokenSource
+from brain.capacity import InferenceCapacityGovernor
 from brain.config import (
     Settings,
 )
@@ -24,7 +27,11 @@ from brain.presence.placement import (
     WindowState,
 )
 from brain.router import Router
+from brain.skills.approval import ApprovalDesk
+from brain.skills.permissions import PermissionStore
 from brain.skills.registry import SkillRegistry
+from brain.skills.runtime import SkillRuntime
+from brain.skills.selection import SkillCatalog
 from brain.skills.state import SkillStateStore
 from brain.voice.lipsync import RhubarbLipSync
 from brain.voice.stt import StreamingSTT
@@ -51,6 +58,19 @@ class AppState:
     skill_state: SkillStateStore
     language: TurnLanguage
     personalities: PersonalityManager
+    tokens: TokenSource  # the access token every client must present (brain/auth.py)
+    permissions: (
+        PermissionStore  # "always allow" answers (brain/skills/permissions.py)
+    )
+    approvals: ApprovalDesk  # questions waiting for the user's click
+    capacity: InferenceCapacityGovernor  # when a background task may use the model (brain/capacity.py)
+    skill_catalog: (
+        SkillCatalog  # finding and loading skills (brain/skills/selection.py)
+    )
+    skill_runtime: (
+        SkillRuntime  # where a skill's commands run (brain/skills/runtime.py)
+    )
+    tasks: TaskManager  # agents working on tasks (brain/agents/)
     interaction_active: bool = False
     # Last window/screen telemetry from the sensing adapter, kept so a
     # (re)connecting overlay can be placed immediately instead of waiting
@@ -58,6 +78,8 @@ class AppState:
     last_presence: tuple[WindowState | None, list[ScreenInfo]] | None = None
     last_placement: Placement | None = None
     background_tasks: list[asyncio.Task] = field(default_factory=list)
+    # a finished task's file the companion offered to open, and when (monotonic)
+    file_offer: tuple[str, float] | None = None
     # (text, created_at) of a return greeting that found no overlay connected;
     # delivered when one connects, unless it has gone stale.
     pending_greeting: tuple[str, float] | None = None
@@ -70,3 +92,7 @@ class AppState:
     # (language, notice kind) pairs already announced this run.
     language_notices: set[tuple[str, str]] = field(default_factory=set)
     previews: PreviewStore = field(default_factory=PreviewStore)
+
+    @property
+    def auth_token(self) -> str:
+        return self.tokens.current()

@@ -207,8 +207,8 @@ def build_options(deploy_dir: Path) -> dict[str, Any]:
             if installed
             else list(templates.get(body, {}).get("supported_proportions", []))
         )
-        if installed:
-            has_face = bool((profile.capabilities or {}).get("has_face", False))
+        if installed and model is not None:
+            has_face = core.model_has_face(model, profile.capabilities)
         else:
             has_face = bool(templates.get(body, {}).get("has_face", False))
 
@@ -220,7 +220,9 @@ def build_options(deploy_dir: Path) -> dict[str, Any]:
                 "credit": core.credit_line(core.read_credits(model)),
                 "has_face": has_face,
                 "note": _TEXTURED_NOTE if installed else None,
-                "colors": _colors(installed, model_items, _has_hair(model), hair_models),
+                "colors": _colors(
+                    installed, model_items, _has_hair(model), hair_models
+                ),
                 "controls": {
                     "outfit": _control(effective["outfits"], outfit_reason),
                     "footwear": _control(

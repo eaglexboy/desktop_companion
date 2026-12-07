@@ -1,0 +1,8 @@
+# Russian.
+
+name = "Russian"
+native_name = "русский"
+priority = 110
+grammatical_gender = true  # speakers and listeners are marked for gender
+codes = ["rus"]
+script = '[Ѐ-ӿ]'

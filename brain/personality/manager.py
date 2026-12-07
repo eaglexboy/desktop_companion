@@ -24,6 +24,7 @@ from brain.appearance.spec import (
     CatalogError,
     LookSpec,
     available_custom_templates,
+    fit_to_body,
     load_templates_catalog,
     look_summary,
     validate_against_catalogs,
@@ -113,6 +114,9 @@ class PersonalityManager:
         self._language = language  # the turn's language settings (its levels follow the active one)
         self.profiles = profiles or ProfileStore(settings.deploy_dir)
         self._busy = False
+        # True while a load has begun changing the look and the active one is still the
+        # outgoing personality: what is worn then is not its own
+        self._look_in_transit = False
         self._owns_voice = False
         self._preview_lock: asyncio.Lock | None = None
         self._tasks: set[asyncio.Task] = set()
@@ -201,6 +205,7 @@ class PersonalityManager:
     def snapshot(self, reason: str = "") -> bool:
         """Copy the live character (traits, name, self notes, the look it wears) into the
         active profile's file. A failed write leaves the previous file; never raises.
+        While another personality's look is being put on, the saved look and picture stay.
         """
         profile = self.active_profile()
         if profile is None:
@@ -214,17 +219,20 @@ class PersonalityManager:
                 NoteDoc(ts=n.ts, note=n.note)
                 for n in self._store.all_self_notes()
             ]
-            spec = self._evolution.current_look_spec()
-            profile.body = BodyDoc(
-                look_spec=spec.model_dump(mode="json"),
-                imported_template=(
-                    spec.base_template[len(_CUSTOM_PREFIX) :]
-                    if spec.base_template.startswith(_CUSTOM_PREFIX)
-                    else None
-                ),
-            )
+            keep_look = self._look_in_transit
+            if not keep_look:
+                spec = self._evolution.current_look_spec()
+                profile.body = BodyDoc(
+                    look_spec=spec.model_dump(mode="json"),
+                    imported_template=(
+                        spec.base_template[len(_CUSTOM_PREFIX) :]
+                        if spec.base_template.startswith(_CUSTOM_PREFIX)
+                        else None
+                    ),
+                )
             self.profiles.save(profile)
-            self._copy_thumbnail(profile.id)
+            if not keep_look:
+                self._copy_thumbnail(profile.id)
         except Exception:
             logger.exception("could not save personality %r", profile.id)
             return False
@@ -433,9 +441,12 @@ class PersonalityManager:
         template = spec.get("base_template") if spec else None
         return template if isinstance(template, str) else None
 
-    async def change_model(self, profile_id: str, model: str) -> bool:
-        """Give a personality another body (the page's Model choice). Its colours, outfit and
-        accessories stay as they were. The active personality changes now, which builds the look
+    async def change_model(
+        self, profile_id: str, model: str, notes: list[str] | None = None
+    ) -> bool:
+        """Give a personality another body (the page's Model choice). Its colours stay, and so do
+        its outfit and accessories where the new body can wear them; what it cannot is taken off
+        and said in `notes`. The active personality changes now, which builds the look
         in the background (about half a minute); another one wears it when it is loaded. This is
         the owner's explicit choice, so it is made whatever the personality's look policy says.
         True when the model changed, False when it already wore it (or none was named).
@@ -464,7 +475,7 @@ class PersonalityManager:
             ) from None
         if base.base_template == model:
             return False
-        switched = base.model_copy(update={"base_template": model})
+        switched, removed = fit_to_body(base, model, self._settings.deploy_dir)
         try:
             validate_against_catalogs(switched, self._settings.deploy_dir)
         except CatalogError as exc:
@@ -484,6 +495,8 @@ class PersonalityManager:
             ),
         )
         self.profiles.save(profile)
+        if removed and notes is not None:
+            notes.append(f"{title} cannot wear {', '.join(removed)}: removed")
         if (
             not active
         ):  # the picture shows the old body; the next load makes a new one
@@ -799,6 +812,7 @@ class PersonalityManager:
         try:
             # What the outgoing character earned is saved first, so a failure below loses nothing.
             await asyncio.to_thread(self.snapshot, "swap")
+            self._look_in_transit = True
             if spec is not None and not await self._evolution.apply_look(spec):
                 emit(
                     "personality.load_failed",
@@ -816,6 +830,9 @@ class PersonalityManager:
                     **{key: None for key in _RESET_STATE_KEYS},
                 },
             )
+            self._look_in_transit = False
+            if spec is not None:
+                self._copy_thumbnail(profile.id)
             self._apply_voice(profile, warn=True)
             self._apply_language(profile)
             if self._tts.has_remote:
@@ -838,6 +855,7 @@ class PersonalityManager:
             return False
         finally:
             self._busy = False
+            self._look_in_transit = False
 
     def _apply_language(self, profile: Profile | None) -> None:
         """Lay the personality's own language levels over the Language page's (none: the page's
