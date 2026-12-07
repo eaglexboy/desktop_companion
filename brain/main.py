@@ -509,6 +509,7 @@ async def lifespan(app: FastAPI):
 
     state.evolution.reconcile_staged_on_boot()
     state.personalities.restore_on_boot()
+    state.personalities.ensure_default()
     clear_previews(
         state.settings
     )  # a preview never outlives the process that made it
@@ -1515,8 +1516,9 @@ async def personalities_update(profile_id: str, changes: dict):
     try:
         if isinstance(model, str):
             await manager.change_model(profile_id, model, notes)
-        await asyncio.to_thread(manager.update, profile_id, changes)
-        detail = await asyncio.to_thread(manager.detail, profile_id)
+        updated = await asyncio.to_thread(manager.update, profile_id, changes)
+        # a new name renames the folder, so the id may have changed
+        detail = await asyncio.to_thread(manager.detail, updated.id)
         return {**detail, "model_notes": notes}
     except ProfileError as exc:
         raise _profile_error(exc) from None

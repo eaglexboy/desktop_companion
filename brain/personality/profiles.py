@@ -409,7 +409,12 @@ class ProfileStore:
     def get(self, profile_id: str) -> Profile:
         try:
             path = self.file(profile_id)
-            return Profile.model_validate_json(path.read_text(encoding="utf-8"))
+            profile = Profile.model_validate_json(
+                path.read_text(encoding="utf-8")
+            )
+            # The folder is the address: a copied or half-renamed one is still itself.
+            profile.id = profile_id
+            return profile
         except FileNotFoundError:
             raise ProfileError(f"no personality {profile_id!r}") from None
         except (OSError, ValueError) as exc:
@@ -447,15 +452,26 @@ class ProfileStore:
                 return p
         return None
 
-    def new_id(self, display_name: str) -> str:
+    def new_id(self, display_name: str, current: str | None = None) -> str:
+        """A free id for this name. `current` is the asker's own folder, which counts as free."""
         base = slugify(display_name)
         candidate, n = base, 2
-        while self.folder(candidate).exists():
+        while candidate != current and self.folder(candidate).exists():
             candidate = f"{base[:44]}-{n}"
             n += 1
         return candidate
 
     # --- writing ---
+    def rename(self, profile_id: str, new_id: str) -> None:
+        """Move the folder with everything in it."""
+        target = self.folder(new_id)
+        if target.exists():
+            raise ProfileError(f"the folder {new_id!r} is already there")
+        try:
+            os.rename(self.folder(profile_id), target)
+        except OSError as exc:
+            raise ProfileError(f"its folder cannot be renamed: {exc}") from None
+
     def save(self, profile: Profile) -> None:
         """Replace the saved document. The caller built `profile` in memory first, so a failed
         write leaves the previous file as it was."""

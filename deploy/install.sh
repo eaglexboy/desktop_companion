@@ -177,7 +177,12 @@ echo "-- the Admin app asks for an access token once per browser. Show it with:"
 echo "     ${VENV_PYTHON:-python3} -m brain.auth"
 echo "   (deskmate-resources-agent.service once you have written resources-agent.toml: docs/SPEC_RESOURCE_SIDECAR.md)"
 
-echo "   (optional: characters beyond the default are made on the Admin app's Personalities page; see README, First start)"
+if [ -n "$DEPLOY_DIR" ] && compgen -G "$DEPLOY_DIR/personalities/*/personality.json" >/dev/null; then
+    echo "-- personalities already exist; edit them on the Admin app's Personalities page"
+else
+    echo "-- a default personality is created for you the first time the brain starts. Go to the"
+    echo "   Admin app's Personalities page to set its temperament, or to create another."
+fi
 
 echo "=========================================================="
 echo " install.sh complete."

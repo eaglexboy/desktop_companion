@@ -450,6 +450,46 @@ def test_creating_from_the_companion_captures_it_and_activates_the_first(rig):
         rig.manager.create_from_current("jarvis prime")
 
 
+def test_a_new_name_renames_the_folder_and_keeps_it_active(rig):
+    rig.manager.create_from_current("Deskmate")
+    rig.manager.set_voice_sample("deskmate", _wav(), "ref.wav")
+    updated = rig.manager.update("deskmate", {"display_name": "Vanguard"})
+    assert updated.id == "vanguard" and rig.manager.active_id == "vanguard"
+    assert not rig.manager.profiles.folder("deskmate").exists()
+    path = rig.manager.profiles.voice_sample_path(updated)
+    assert path is not None and path.is_file()
+    assert rig.pool.voice_override.sample == path
+
+
+def test_an_older_folder_name_is_fixed_by_any_save(rig):
+    rig.manager.profiles.save(_profile(id="deskmate", display_name="Vanguard"))
+    updated = rig.manager.update("deskmate", {"identity_name": "Van"})
+    assert updated.id == "vanguard"
+    assert [p.id for p in rig.manager.profiles.list()] == ["vanguard"]
+
+
+def test_a_rename_takes_a_free_folder_and_a_numbered_one_stays(rig):
+    _saved(rig, "Mascot")
+    (rig.manager.profiles.root / "butler").mkdir()  # something else is there
+    updated = rig.manager.update("mascot", {"display_name": "Butler"})
+    assert updated.id == "butler-2"
+    assert rig.manager.update("butler-2", {"persona": "x"}).id == "butler-2"
+
+
+def test_an_instance_without_personalities_gets_an_active_default(rig):
+    rig.store.adjust_traits({"humor": 20})
+    made = rig.manager.ensure_default()
+    assert made is not None and made.display_name == "Deskmate"
+    assert rig.manager.active_id == "deskmate" and made.traits["humor"] == 70
+    assert rig.manager.ensure_default() is None
+
+
+def test_no_default_is_added_beside_existing_personalities(rig):
+    _saved(rig, "Butler")
+    assert rig.manager.ensure_default() is None
+    assert rig.manager.active_id is None
+
+
 def test_creating_a_second_one_does_not_change_who_is_active(rig):
     rig.manager.create_from_current("First")
     rig.manager.create_from_current("Second")
@@ -698,10 +738,10 @@ def test_editing_the_active_personality_changes_the_live_character(rig):
     )
     assert [n.note for n in rig.store.all_self_notes()] == ["kept"]
     assert rig.pool.voice_override.params == {"seed": 5}
-    assert rig.manager.profiles.get("a").display_name == "Alpha"
+    assert rig.manager.profiles.get("alpha").display_name == "Alpha"
     # clearing the voice leaves a personality with no sample: the engine's own voice, no clone
-    rig.manager.update("a", {"voice": {"params": {}}})
-    assert rig.manager.profiles.get("a").voice is None
+    rig.manager.update("alpha", {"voice": {"params": {}}})
+    assert rig.manager.profiles.get("alpha").voice is None
     assert rig.pool.voice_override.no_reference
     assert rig.pool.voice_override.sample is None
 
@@ -852,7 +892,25 @@ def api(tmp_path, monkeypatch):
         manager_module, "validate_against_catalogs", lambda spec, d: None
     )
     with TestClient(app, headers=auth.bearer_headers(built.auth_token)) as c:
+        # most of these tests start from an instance with no personalities
+        assert c.delete("/personalities/deskmate").status_code == 200
         yield c, built
+
+
+def test_a_first_start_has_a_default_and_a_rename_answers_with_the_new_id(
+    tmp_path, monkeypatch
+):
+    built = build_app_state(brain_settings(tmp_path))
+    _wire_fakes(built)
+    monkeypatch.setattr("brain.main.build_app_state", lambda *a, **kw: built)
+    with TestClient(app, headers=auth.bearer_headers(built.auth_token)) as c:
+        assert c.get("/health").json()["active_personality"] == "deskmate"
+        renamed = c.put(
+            "/personalities/deskmate", json={"display_name": "Vanguard"}
+        )
+        assert renamed.status_code == 200
+        assert renamed.json()["id"] == "vanguard"
+        assert c.get("/health").json()["active_personality"] == "vanguard"
 
 
 def test_the_endpoints_add_edit_load_and_delete(api):
