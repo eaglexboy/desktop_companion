@@ -384,12 +384,21 @@ Governed by [DESIGN_AVATAR_EVOLUTION_FLOW.md](DESIGN_AVATAR_EVOLUTION_FLOW.md):
 
 ## Presence & Window Placement (`brain/presence/`)
 
-### 1. Telemetry Bridge & User Presence (`desktop_bridge.py`)
-* Implements `org.deskmate.Presence` (`UpdateState(json)`).
-* Subscribes to system/session D-Bus signals for user activity state:
+### 1. Telemetry Bridge & User Presence (`brain/presence/`)
+The state machine and payload types are platform-neutral (`brain/presence/state_machine.py`: `PresenceState`, `PresenceSignals`, `PresenceStateMachine`); `brain.main` picks one of two sources by `os.name` and depends only on the shared `PresenceSource` `Protocol` (`brain/presence/sources/base.py`), never on either source module directly (docs/ADR_WINDOWS_PORT.md §2.4). Both sources deliver the same `WindowState`/`ScreenInfo` shape and presence signals; placement logic (`placement.py`, below) does not know or care which produced them.
+* **Linux (`brain/presence/sources/linux_kde.py`, `LinuxKdeDesktopSource`):** implements `org.deskmate.Presence` (`UpdateState(json)`), fed by the KWin script (`adapters/kwin/`). Subscribes to system/session D-Bus signals for user activity state:
   * `org.freedesktop.ScreenSaver` / `org.kde.screensaver` (`ActiveChanged`).
   * `org.freedesktop.login1.Session` (`LockedHint`, `IdleHint`).
-* State Machine:
+* **Windows (`brain/presence/sources/windows.py`, `WindowsDesktopSource`):** no desktop-environment script to feed it, so it runs inside the brain process on its own thread with a Win32 message loop (`SetWinEventHook`, `WTSRegisterSessionNotification` and a `SetTimer` all need one), talking back to the daemon's asyncio loop with `asyncio.run_coroutine_threadsafe`. Plain `ctypes`, no `pywin32` dependency.
+  * **Active window and moves:** `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` plus `EVENT_OBJECT_LOCATIONCHANGE` (filtered to the tracked foreground window), coalesced through a 100 ms trailing debounce -- the same cadence as the KWin script's own `sendTimer`. Window rectangle via `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` (excludes the invisible resize border `GetWindowRect` would include).
+  * **Monitors:** `EnumDisplayMonitors`/`GetMonitorInfoW` for each monitor's physical rect and device path (`\\.\DISPLAY1`, used as `screen_name` -- Windows has no KWin-style output connector name, and does not match Qt's own, friendly-name `QScreen::name()`; see docs/SPEC_OVERLAY.md's windowing section for how the overlay resolves the two), `GetDpiForMonitor(MDT_EFFECTIVE_DPI)` for its scale.
+  * **Coordinates:** physical pixels from Win32 are converted to the overlay's scaled space with `monitor_origin + (physical - monitor_origin) / scale`, as plain, platform-independent functions (`to_qt_coordinate`/`to_qt_rect`) so they are unit-testable without `ctypes`. Confirmed live on real mixed-DPI hardware (one monitor at 100%, the other at 150%), not only in the unit tests.
+  * **Idle:** `GetLastInputInfo`, polled every 5 s -- a direct measure of real input-device activity, strictly better than the Linux source's own event-inferred proxy (no KWin-script equivalent of this API exists).
+  * **Lock/unlock:** `WTSRegisterSessionNotification` + `WM_WTSSESSION_CHANGE` on a hidden message-only window. Windows has no separate "screensaver active" concept the way Linux's `org.freedesktop.ScreenSaver`/`logind` do, so `screensaver_active`/`idle_hint` stay `False` always on this source; `locked_hint` plus the real idle timer are enough to reach all three states correctly.
+  * **Ignoring windows:** minimized (`IsIconic`), cloaked (`DwmGetWindowAttribute(DWMWA_CLOAKED)`), the shell itself (`GetShellWindow` plus known shell class names), and the overlay's own window -- by process id, confirmed via its real image name (`QueryFullProcessImageNameW`), not the PID alone.
+  * **64-bit handle correctness:** every Win32 function used that returns a handle or pointer gets an explicit `restype` set; `ctypes`' own default (`c_int`) silently truncates a real 64-bit handle on Windows x64, which fails or crashes later with no obvious cause pointing at this.
+* **The neutral switch (`PresenceConfig.enabled`, default `True`):** replaces what `dbus_service_name = ""` used to mean by itself. An existing Linux config that disables presence the old way (`dbus_service_name = ""`) still does, on either platform (`PresenceConfig.active` is `enabled and dbus_service_name != ""`).
+* State Machine (unchanged by the split):
   * **`User_Away`:** Screensaver active, session locked, or display sleeping.
   * **`User_Idle`:** No window/pointer activity for longer than `idle_after_s` (default 10m).
   * **`User_Active`:** Active window interaction and unlocked session.
