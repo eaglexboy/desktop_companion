@@ -117,6 +117,23 @@ async def test_no_classifier_configured_defaults_to_local() -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_one_model_configured_skips_classifier_entirely() -> None:
+    """No cloud pool means there is nothing to escalate to, so the
+    classifier -- a real LLM round-trip -- must never be called, not just
+    have its verdict overridden after the fact."""
+    classifier = _FakeClient(
+        [RuntimeError("classifier should never be called")]
+    )
+    router = Router(_pool("local reply"), LLMPool([]), classifier=classifier)
+
+    result = await router.handle("anything at all", system_prompt="sys")
+
+    assert result.text == "local reply"
+    assert result.escalated is False
+    assert result.reason == "only one LLM model configured; routing skipped"
+
+
+@pytest.mark.asyncio
 async def test_classifier_malformed_json_defaults_to_local() -> None:
     classifier = _FakeClient(["this is not json"])
     router = Router(
@@ -187,8 +204,21 @@ async def test_classifier_says_escalate_true_routes_to_cloud() -> None:
 async def test_classifier_escalate_but_no_cloud_pool_falls_back_to_local_with_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    classifier = _FakeClient(['{"escalate": true, "reason": "complex"}'])
-    router = Router(_pool("local reply"), LLMPool([]), classifier=classifier)
+    # With an empty cloud pool and the default "auto" threshold, _classify()
+    # now short-circuits before ever reaching the classifier (see
+    # test_only_one_model_configured_skips_classifier_entirely), so the only
+    # remaining way to make it claim escalate=True with nothing to escalate
+    # to is an explicit (if self-contradictory) "always_cloud" override --
+    # still a real misconfiguration handle()'s fallback must survive.
+    classifier = _FakeClient(
+        [RuntimeError("classifier should never be called")]
+    )
+    router = Router(
+        _pool("local reply"),
+        LLMPool([]),
+        classifier=classifier,
+        escalation_threshold="always_cloud",
+    )
 
     with caplog.at_level("WARNING"):
         result = await router.handle("hello", system_prompt="sys")

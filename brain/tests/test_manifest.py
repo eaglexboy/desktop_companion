@@ -140,7 +140,7 @@ def test_save_manifest_leaves_no_tmp_file_behind(tmp_path: Path):
 def test_atomic_write_str_and_bytes(tmp_path: Path):
     target = tmp_path / "data.json"
     atomic_write(target, json.dumps({"a": 1}))
-    assert json.loads(target.read_text()) == {"a": 1}
+    assert json.loads(target.read_text(encoding="utf-8")) == {"a": 1}
 
     target2 = tmp_path / "data.bin"
     atomic_write(target2, b"\x00\x01\x02")

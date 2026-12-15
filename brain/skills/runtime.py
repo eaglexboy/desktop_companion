@@ -16,14 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import ipaddress
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING
 
 import brain
 from brain.config import Settings
 from brain.process import MAX_OUTPUT_BYTES, ProcessResult
+from brain.skills import needs_linux
 from brain.skills.agentskills import discover
 from brain.skills.approval import ApprovalDesk
 from brain.skills.audit import AuditLog
@@ -35,6 +36,7 @@ from brain.skills.manage import (
     resolve,
 )
 from brain.skills.needs import is_secret
+from brain.skills.network_policy import host_of, on_local_network
 from brain.skills.permissions import (
     Access,
     PermissionBroker,
@@ -48,42 +50,14 @@ from brain.skills.sandbox import (
     SandboxPolicyError,
     SandboxRunner,
     check_grant,
+    sandbox_available,
 )
 from brain.skills.skill_env import SkillEnvStore
 from brain.skills.state import SkillStateStore
 
-
-def _host_of(value: str) -> str | None:
-    text = value.strip()
-    try:
-        return urlsplit(text if "//" in text else f"//{text}").hostname
-    except ValueError:
-        return None
-
-
-def on_local_network(host: str) -> bool:
-    """True for a name or address that is another device on the user's own
-    network (a private address, or a `.lan`, `.local` or one-word name), not
-    this machine and not the internet."""
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        name = host.rstrip(".").lower()
-        return (
-            "." not in name
-            and name != "localhost"
-            or name.endswith(
-                (
-                    ".lan",
-                    ".local",
-                    ".internal",
-                    ".home.arpa",
-                    ".home",
-                    ".localdomain",
-                )
-            )
-        )
-    return address.is_private and not address.is_loopback
+if TYPE_CHECKING:
+    from brain.skills.sandbox_windows import WindowsSandboxRunner
+    from brain.skills.sandbox_wsl2 import WSL2SandboxRunner
 
 
 class SkillNotRunnable(PermissionError):
@@ -111,8 +85,12 @@ class SkillRuntime:
         desk: ApprovalDesk,
         audit: AuditLog,
         skill_env: SkillEnvStore | None = None,
+        available: Callable[[], bool] = sandbox_available,
+        wsl2_allowed: Callable[[], bool] = needs_linux.wsl2_allowed,
     ) -> None:
         self._skill_env = skill_env
+        self._available = available
+        self._wsl2_allowed = wsl2_allowed
         self.programs = ProgramFinder(
             settings.skills.program_dirs, enabled=settings.skills.find_programs
         )
@@ -120,15 +98,49 @@ class SkillRuntime:
         self._states = states
         self.audit = audit
         self.governor = ResourceGovernor(approve_excess=desk.approve_excess)
-        self.runner = SandboxRunner(
-            settings.skills.max_script_workers,
-            governor=self.governor,
-            audit=audit,
-            protected=protected_paths(settings),
-            trace_level=lambda skill: self._settings().skills.file_audit_for(
-                skill
-            ),
-        )
+        self.runner: SandboxRunner | WindowsSandboxRunner
+        self._wsl2_runner: WSL2SandboxRunner | None = None
+        if sys.platform == "win32":
+            # No `governor`/`trace_level`: neither has a Windows equivalent
+            # yet (docs/ADR_WINDOWS_PORT.md §2.5) -- `self.governor` above is
+            # still constructed, for whatever shares its shape later, but
+            # this run path does not use it.
+            from brain.skills.sandbox_windows import (
+                WindowsSandboxRunner as _WindowsSandboxRunner,
+            )
+
+            self.runner = _WindowsSandboxRunner(
+                settings.skills.max_script_workers,
+                audit=audit,
+                protected=protected_paths(settings),
+            )
+            # Phase 9: a needs-Linux skill (Subject.needs_linux, set by
+            # subject() below from needs_linux.classify()) runs here instead
+            # of self.runner, never both -- see run()'s own dispatch. Built
+            # unconditionally on Windows, not only when wsl2_allowed is on:
+            # construction is cheap (no wsl.exe spawned, no I/O -- see
+            # sandbox_wsl2.py), and the setting can change between runs
+            # without restarting the daemon, the same reason self._settings
+            # is read fresh on every run rather than captured once here.
+            from brain.skills.sandbox_wsl2 import (
+                WSL2SandboxRunner as _WSL2SandboxRunner,
+            )
+
+            self._wsl2_runner = _WSL2SandboxRunner(
+                settings.skills.max_script_workers,
+                audit=audit,
+                distribution=settings.skills.wsl2_distribution,
+            )
+        else:
+            self.runner = SandboxRunner(
+                settings.skills.max_script_workers,
+                governor=self.governor,
+                audit=audit,
+                protected=protected_paths(settings),
+                trace_level=lambda skill: self._settings().skills.file_audit_for(
+                    skill
+                ),
+            )
         self.broker = PermissionBroker(
             permissions,
             desk,
@@ -146,7 +158,7 @@ class SkillRuntime:
         for name, value in self._skill_env.values(skill_id).items():
             if is_secret(name):
                 continue
-            host = _host_of(value)
+            host = host_of(value)
             if host and on_local_network(host):
                 found.setdefault(host)
         return list(found)
@@ -172,7 +184,9 @@ class SkillRuntime:
     def views(self) -> list[SkillView]:
         root = self._settings().skills_dir
         skills, _rejected = discover(root)
-        return build_views(root, skills, self._states.all())
+        return build_views(
+            root, skills, self._states.all(), wsl2_allowed=self._wsl2_allowed
+        )
 
     def subject(self, ref: str) -> Subject:
         """The skill named `ref` (`source/name`, an alias or a bare name),
@@ -182,10 +196,18 @@ class SkillRuntime:
         except StateChangeError as exc:
             raise SkillNotRunnable(str(exc)) from exc
         if not view.enabled:
+            if view.blocked_reason:
+                raise SkillNotRunnable(f"{view.id} {view.blocked_reason}")
             raise SkillNotRunnable(f"{view.id} is not enabled")
+        if not self._available():
+            raise SkillNotRunnable(
+                f"{view.id} cannot run here: skills need Linux and bwrap, "
+                "not available on this computer yet"
+            )
         if view.skill.path is None:
             raise SkillNotRunnable(f"{view.id} has no folder to run from")
-        return Subject(view.id, view.tier, view.skill.path)
+        need = needs_linux.classify(view.skill).category == "needs_linux"
+        return Subject(view.id, view.tier, view.skill.path, needs_linux=need)
 
     async def run(
         self,
@@ -205,7 +227,31 @@ class SkillRuntime:
         when it may not run; a command that fails is in the result."""
         subject = self.subject(ref)
         access = access or Access()
-        if self._settings().skills.find_programs and command:
+        # docs/ADR_WINDOWS_PORT.md §2.5, phase 9: a needs-Linux skill runs
+        # under WSL2 instead of the native sandbox, never both -- only
+        # possible at all because subject() already refused it (above) when
+        # that was not allowed. Off Windows this is always False: `decide()`
+        # never blocks there, and the native SandboxRunner already is the
+        # right runner for a Linux skill.
+        wsl2_bound = subject.needs_linux and sys.platform == "win32"
+        if wsl2_bound and (scratch or outputs):
+            # sandbox_wsl2.py's own `_build_wsl_argv` does not read
+            # `policy.scratch`/`.outputs` at all yet (docs/ADR_WINDOWS_PORT.md
+            # §2.5's own "it cannot see Windows files" guarantee -- there is
+            # no bridge to hand a WSL2 run a Windows-side folder for either).
+            # Refused here, loudly, rather than silently honouring the
+            # request for every runner but this one.
+            raise SandboxPolicyError(
+                f"{subject.skill_id} needs Linux (WSL2): a scratch or output "
+                "folder cannot be given to a WSL2 run yet"
+            )
+        if not wsl2_bound and self._settings().skills.find_programs and command:
+            # Finding `command[0]` on *this* (Windows) process's own PATH
+            # means nothing for a command that is about to run inside the
+            # WSL2 distribution's own filesystem instead -- skipped there,
+            # not just harmlessly empty: `programs.py` could resolve a real
+            # Windows path (even Windows's own `bash.exe` stub), which
+            # `_check_remote_grant` would then have to refuse anyway.
             plan = await asyncio.to_thread(self.programs.plan_command, command)
             if plan:
                 access = dataclasses.replace(
@@ -228,7 +274,19 @@ class SkillRuntime:
                 policy = dataclasses.replace(
                     policy, env={**policy.env, **given}
                 )
-        return await self.runner.run(
+        runner: SandboxRunner | WindowsSandboxRunner | WSL2SandboxRunner = (
+            self.runner
+        )
+        if wsl2_bound:
+            if (
+                self._wsl2_runner is None
+            ):  # pragma: no cover (always built on win32)
+                raise SkillNotRunnable(
+                    f"{subject.skill_id} needs Linux (WSL2) but no WSL2 runner "
+                    "was set up for this process"
+                )
+            runner = self._wsl2_runner
+        return await runner.run(
             command,
             policy,
             skill_dir=subject.directory,

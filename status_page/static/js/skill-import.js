@@ -13,7 +13,7 @@ const BASE = "/api/skill-import";
 /**
  * @typedef {{ severity: string, name: string, where: string, matched: string }} Finding
  * @typedef {{ id: string, name: string, description: string, category: string, license?: string,
- *   status: "ok" | "review" | "installed" | "refused", reason: string, has_scripts?: boolean,
+ *   status: "ok" | "review" | "installed" | "needs_linux" | "refused", reason: string, has_scripts?: boolean,
  *   findings?: Finding[], dangerous_tools?: string[], tier?: string, warnings?: string[],
  *   update?: UpdateFacts }} Candidate
  * @typedef {{ installed_commit: string, installed_tier: string, changed: boolean, widened: string[],
@@ -45,7 +45,7 @@ function note(text, bad = false) {
 /** @param {Candidate} c */
 function options(c) {
   const bits = [];
-  if (c.status === "refused")
+  if (c.status === "refused" || c.status === "needs_linux")
     return `<span class="muted">${esc(c.reason)}</span>`;
   if (current?.kind === "update") {
     if (c.update?.keeps_scripts)
@@ -101,13 +101,15 @@ function findings(c) {
 
 /** @param {Candidate} c */
 function row(c) {
-  const can = c.status !== "refused";
+  const can = c.status !== "refused" && c.status !== "needs_linux";
   const state =
     c.status === "installed" && current?.kind !== "update"
       ? ' <span class="muted">(installed)</span>'
       : c.status === "review"
         ? ' <span class="bad-text">(needs review)</span>'
-        : "";
+        : c.status === "needs_linux"
+          ? ' <span class="bad-text">(needs Linux)</span>'
+          : "";
   return `<tr data-row="${esc(c.id)}">
     <td><input type="checkbox" data-pick="${esc(c.id)}" ${can ? "" : "disabled"} aria-label="import ${esc(c.name)}"></td>
     <td><a href="#" data-detail="${esc(c.id)}" title="Show everything about this skill, including its README"><b>${esc(c.name)}</b></a>${state}<br><span class="muted">${esc(c.category || "")}${c.license ? ` · ${esc(c.license)}` : ""}</span></td>
@@ -131,11 +133,10 @@ function render() {
       ? "ClawHub"
       : `${esc(current.origin)} at <code>${esc(current.commit.slice(0, 10))}</code>`;
   box.innerHTML = `<p class="muted">${from}:
-      ${current.skills.length} skills, ${ok} ready to ${updating ? "update" : "import"}. ${
-        updating
-          ? "Each replaces the installed copy, keeps whether it is enabled and pinned, and is switched off if it now asks for more than before."
-          : `They will be installed under <code>${esc(current.source)}/</code>.`
-      }</p>
+      ${current.skills.length} skills, ${ok} ready to ${updating ? "update" : "import"}. ${updating
+      ? "Each replaces the installed copy, keeps whether it is enabled and pinned, and is switched off if it now asks for more than before."
+      : `They will be installed under <code>${esc(current.source)}/</code>.`
+    }</p>
     <div class="row-actions">
       <button type="button" data-all>Select all that are ready</button>
       <button type="button" data-none>Select none</button>
@@ -279,7 +280,7 @@ async function discard() {
     await write(
       "DELETE",
       `${BASE}/${encodeURIComponent(old.preview_id)}`,
-    ).catch(() => {});
+    ).catch(() => { });
 }
 
 async function install() {
@@ -341,7 +342,7 @@ async function install() {
     current?.kind === "update"
       ? `${installed} updated${failed ? `, ${failed} not` : ""}. Skills that were switched on stay on, unless the new version asks for more: those are switched off, and enabling them again is the usual confirmed step.`
       : `${installed} installed${failed ? `, ${failed} not` : ""}. Installed skills start disabled: enable one with ` +
-          "python -m brain.skills.manage enable <skill> (you are asked to confirm). The companion sees new skills at once.",
+      "python -m brain.skills.manage enable <skill> (you are asked to confirm). The companion sees new skills at once.",
     failed > 0 && installed === 0,
   );
 }
@@ -434,7 +435,7 @@ async function showDetail(id) {
   el("skillDetailTitle").textContent = c.name;
   body.innerHTML = '<p class="muted">Loading…</p>';
   const tick = /** @type {HTMLButtonElement} */ (el("skillDetailPick"));
-  tick.hidden = c.status === "refused";
+  tick.hidden = c.status === "refused" || c.status === "needs_linux";
   tick.dataset.id = id;
   const box = el("importList").querySelector(`[data-pick="${CSS.escape(id)}"]`);
   tick.textContent =

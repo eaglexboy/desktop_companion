@@ -57,6 +57,7 @@ from blender import model_config, pack_profiles
 from blender.animation_library import (  # noqa: F401 -- model_animations reaches it through here
     wanted_clips,
 )
+from brain.appearance.blender_locate import find_blender
 from brain.appearance.spec import (
     hold_path,
     load_templates_catalog,
@@ -126,7 +127,7 @@ class AccessoryModel:
 
 def _read_json(path: Path) -> dict | None:
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -361,7 +362,7 @@ def effective_wardrobe_catalog(
 
 
 def _run_inspect(model: Path, out_json: Path) -> dict:
-    blender = shutil.which("blender")
+    blender = find_blender("blender")
     if blender is None:
         raise SystemExit(
             "blender is not on PATH; it is needed to read the model's rig"
@@ -389,7 +390,7 @@ def _run_inspect(model: Path, out_json: Path) -> dict:
         raise SystemExit(
             f"inspecting {model.name} failed:\n{proc.stderr[-800:] or proc.stdout[-800:]}"
         )
-    return json.loads(out_json.read_text())
+    return json.loads(out_json.read_text(encoding="utf-8"))
 
 
 def add_body(deploy_dir: Path, source: Path, name: str) -> dict:
@@ -460,7 +461,9 @@ def _body_files(deploy_dir: Path, name: str) -> list[Path]:
 def current_base_template(deploy_dir: Path) -> str | None:
     """The base template of the look the companion wears now, or None if there is no look yet."""
     try:
-        manifest = json.loads((deploy_dir / "manifest.json").read_text())
+        manifest = json.loads(
+            (deploy_dir / "manifest.json").read_text(encoding="utf-8")
+        )
         current = manifest.get("current_version")
         for entry in manifest.get("versions", []):
             if entry.get("version") == current:
@@ -499,7 +502,7 @@ def remove_body(
 def _generator_run(
     args: list[str], timeout: float, script: str = "generator.py"
 ) -> subprocess.CompletedProcess:
-    blender = shutil.which("blender")
+    blender = find_blender("blender")
     if blender is None:
         raise SystemExit(
             "blender is not on PATH; it is needed to read and convert models"
@@ -668,7 +671,7 @@ def set_hold(deploy_dir: Path, base_template: str, reason: str | None) -> None:
     if reason is None:
         marker.unlink(missing_ok=True)
     else:
-        marker.write_text(reason + "\n")
+        marker.write_text(reason + "\n", encoding="utf-8")
 
 
 def face_sidecar_path(model_file: Path) -> Path:

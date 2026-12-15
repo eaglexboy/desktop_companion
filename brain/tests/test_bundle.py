@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import zipfile
 from pathlib import Path
 
@@ -209,18 +210,62 @@ def test_a_dry_run_checks_the_bundle_and_writes_nothing(tmp_path):
 
 def test_names_windows_cannot_keep_stop_an_export(tmp_path):
     deploy = _deploy(tmp_path / "deploy")
-    (deploy / "assets" / "custom_templates" / "CON.glb").write_bytes(b"x")
-    with pytest.raises(bundle.BundleError, match="reserved name"):
-        bundle.export_bundle(deploy, tmp_path / "a.zip")
-    assert not (tmp_path / "a.zip").exists()
-    (deploy / "assets" / "custom_templates" / "CON.glb").unlink()
+    victim = deploy / "assets" / "custom_templates" / "CON.glb"
+    if os.name == "nt":
+        # CON is a DOS device name, not a real file: Windows itself will not
+        # let a test create one on disk to exercise this. windows_problem()
+        # is pure string logic (brain/appearance/bundle.py), so exercise the
+        # refusal by having _gather() report the name without needing the
+        # file to exist.
+        real_gather = bundle._gather
 
-    (deploy / "assets" / "custom_templates" / "HERO.glb").write_bytes(
-        b"x"
-    )  # next to hero.glb
-    with pytest.raises(bundle.BundleError, match="upper and lower case"):
-        bundle.export_bundle(deploy, tmp_path / "b.zip")
-    (deploy / "assets" / "custom_templates" / "HERO.glb").unlink()
+        def fake_gather(assets, derived):
+            found, skipped = real_gather(assets, derived)
+            return [
+                *found,
+                ("assets/custom_templates/CON.glb", victim),
+            ], skipped
+
+        bundle._gather = fake_gather
+        try:
+            with pytest.raises(bundle.BundleError, match="reserved name"):
+                bundle.export_bundle(deploy, tmp_path / "a.zip")
+        finally:
+            bundle._gather = real_gather
+    else:
+        victim.write_bytes(b"x")
+        with pytest.raises(bundle.BundleError, match="reserved name"):
+            bundle.export_bundle(deploy, tmp_path / "a.zip")
+        victim.unlink()
+    assert not (tmp_path / "a.zip").exists()
+
+    if os.name == "nt":
+        # Windows' own filesystem is case-insensitive, so it cannot hold both
+        # "hero.glb" and "HERO.glb" at once to exercise this the direct way;
+        # synthesize the second entry the same way as the reserved-name case
+        # above.
+        real_gather = bundle._gather
+        hero = deploy / "assets" / "custom_templates" / "hero.glb"
+
+        def fake_gather(assets, derived):
+            found, skipped = real_gather(assets, derived)
+            return [*found, ("assets/custom_templates/HERO.glb", hero)], skipped
+
+        bundle._gather = fake_gather
+        try:
+            with pytest.raises(
+                bundle.BundleError, match="upper and lower case"
+            ):
+                bundle.export_bundle(deploy, tmp_path / "b.zip")
+        finally:
+            bundle._gather = real_gather
+    else:
+        (deploy / "assets" / "custom_templates" / "HERO.glb").write_bytes(
+            b"x"
+        )  # next to hero.glb
+        with pytest.raises(bundle.BundleError, match="upper and lower case"):
+            bundle.export_bundle(deploy, tmp_path / "b.zip")
+        (deploy / "assets" / "custom_templates" / "HERO.glb").unlink()
 
     (deploy / "assets" / "custom_templates" / ("x" * 160 + ".glb")).write_bytes(
         b"x"

@@ -3,6 +3,7 @@ and that every run goes through the broker and the sandbox."""
 
 from __future__ import annotations
 
+import os
 from typing import Any, cast
 
 import pytest
@@ -18,6 +19,7 @@ from brain.skills.permissions import (
     TaskGrant,
 )
 from brain.skills.runtime import SkillNotRunnable, SkillRuntime
+from brain.skills.sandbox import SandboxPolicyError
 from brain.skills.state import SkillStateStore
 
 _SKILL = "---\nname: {name}\ndescription: does {name}\n---\nbody\n"
@@ -87,6 +89,8 @@ def made(tmp_path):
         permissions=store,
         desk=overlay.desk,
         audit=AuditLog(tmp_path / "audit"),
+        available=lambda: True,
+        wsl2_allowed=lambda: False,
     )
     runtime.runner = cast(Any, FakeRunner())
     yield runtime, overlay, states, settings
@@ -111,6 +115,82 @@ async def test_a_disabled_skill_does_not_run_and_is_not_asked_about(made):
     )
     with pytest.raises(SkillNotRunnable, match="not enabled"):
         await runtime.run("mine", ["echo"], Access(network=True))
+    assert overlay.asked == [] and runtime.runner.calls == []
+
+
+async def test_a_linux_only_skill_refuses_with_the_reason_on_windows(
+    made, monkeypatch
+):
+    runtime, overlay, _, settings = made
+    (settings.skills_dir / "mine" / "SKILL.md").write_text(
+        "---\nname: mine\ndescription: does mine\n"
+        "compatibility: Linux only\n---\nbody\n"
+    )
+    monkeypatch.setattr("brain.skills.manage.sys.platform", "win32")
+    with pytest.raises(SkillNotRunnable, match="needs Linux"):
+        await runtime.run("mine", ["echo"])
+    assert overlay.asked == [] and runtime.runner.calls == []
+
+
+async def test_a_needs_linux_skill_dispatches_to_wsl2_on_windows_when_allowed(
+    made, monkeypatch
+):
+    """docs/ADR_WINDOWS_PORT.md §2.5, phase 9: allowed and dispatched through
+    the WSL2 runner instead of the native one -- never both."""
+    runtime, overlay, _, settings = made
+    (settings.skills_dir / "mine" / "SKILL.md").write_text(
+        "---\nname: mine\ndescription: does mine\n"
+        "compatibility: Linux only\n---\nbody\n"
+    )
+    monkeypatch.setattr("brain.skills.manage.sys.platform", "win32")
+    runtime._wsl2_allowed = lambda: True
+    wsl2 = cast(Any, FakeRunner())
+    runtime._wsl2_runner = wsl2
+    result = await runtime.run("mine", ["echo", "hi"])
+    assert result.stdout == "ok"
+    assert runtime.runner.calls == []
+    [(command, _policy, kw)] = wsl2.calls
+    assert command == ["echo", "hi"]
+    assert kw["skill_dir"] == settings.skills_dir / "mine"
+    assert overlay.asked == []
+
+
+async def test_wsl2_refuses_a_scratch_or_outputs_folder(
+    made, monkeypatch, tmp_path
+):
+    """Neither runner is asked: `_build_wsl_argv` has no bridge for either
+    yet (sandbox_wsl2.py's own docstring), so this is refused loudly instead
+    of silently dropped."""
+    runtime, overlay, _, settings = made
+    (settings.skills_dir / "mine" / "SKILL.md").write_text(
+        "---\nname: mine\ndescription: does mine\n"
+        "compatibility: Linux only\n---\nbody\n"
+    )
+    monkeypatch.setattr("brain.skills.manage.sys.platform", "win32")
+    runtime._wsl2_allowed = lambda: True
+    wsl2 = cast(Any, FakeRunner())
+    runtime._wsl2_runner = wsl2
+    with pytest.raises(SandboxPolicyError, match="scratch or output"):
+        await runtime.run("mine", ["echo"], scratch=tmp_path / "scratch")
+    assert (
+        overlay.asked == [] and runtime.runner.calls == [] and wsl2.calls == []
+    )
+
+
+async def test_wsl2_bound_but_no_runner_refuses_cleanly(made, monkeypatch):
+    """A defensive edge case (this process has no WSL2 runner set up at all,
+    e.g. constructed off Windows then asked to dispatch as if on it): fails
+    with a clear reason, not an AttributeError on `self._wsl2_runner.run`."""
+    runtime, overlay, _, settings = made
+    (settings.skills_dir / "mine" / "SKILL.md").write_text(
+        "---\nname: mine\ndescription: does mine\n"
+        "compatibility: Linux only\n---\nbody\n"
+    )
+    monkeypatch.setattr("brain.skills.manage.sys.platform", "win32")
+    runtime._wsl2_allowed = lambda: True
+    runtime._wsl2_runner = None
+    with pytest.raises(SkillNotRunnable, match="WSL2"):
+        await runtime.run("mine", ["echo"])
     assert overlay.asked == [] and runtime.runner.calls == []
 
 
@@ -162,6 +242,10 @@ async def test_the_deployment_and_the_code_can_never_be_granted(made):
     assert overlay.asked == [] and runtime.runner.calls == []
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="file_audit/_trace_level has no Windows equivalent yet (ADR §2.5)",
+)
 def test_a_changed_setting_applies_to_the_next_run(made):
     runtime, _, _, settings = made
     real = SkillRuntime(

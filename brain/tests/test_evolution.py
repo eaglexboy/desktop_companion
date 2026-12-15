@@ -36,7 +36,7 @@ from brain.evolution import (
 from brain.llm_pool import LLMClient, LLMPool, Message
 from brain.personality.reflect import maybe_trigger_autonomous_redesign
 from brain.personality.state import PersonalityStore
-from brain.presence.desktop_bridge import PresenceState
+from brain.presence.state_machine import PresenceState
 from brain.router import build_router
 
 

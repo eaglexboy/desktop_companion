@@ -39,7 +39,9 @@ def load_saved(deploy_dir: Path) -> LanguageConfig | None:
     if not path.is_file():
         return None
     try:
-        return LanguageConfig.model_validate(json.loads(path.read_text()))
+        return LanguageConfig.model_validate(
+            json.loads(path.read_text(encoding="utf-8"))
+        )
     except (OSError, ValueError, ValidationError):
         return None
 
@@ -74,7 +76,7 @@ def save(deploy_dir: Path, config: LanguageConfig) -> None:
     deploy_dir.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=deploy_dir, prefix=".language_settings.")
     try:
-        with os.fdopen(fd, "w") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(config.model_dump(mode="json"), handle, indent=2)
         os.replace(tmp, path_for(deploy_dir))
     except BaseException:

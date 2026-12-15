@@ -157,7 +157,21 @@ token_sha256 = "9f2c…"
 
 ## Telling the Admin app
 
-In the Admin app's `config.toml` (your own copy; `config.example.toml` has the commented template):
+Adding or removing a whole source (naming a new sidecar, or retiring one) is three equivalent paths, all ending at the same `[status.resources.sources.<name>]` table; pick whichever fits where you are. Once a source exists, its `url`, `token` and `timeout_s` are already editable from the Settings page (brain/config_editor.py expands the `sources` dict into one group per name) -- none of the three below is needed again for that.
+
+**The Admin app's own page.** The Resources tab's "Sidecars" panel (status_page/static/js/sidecars.js) lists what is configured, with a form to add one: name, url, token, a **Test connection** button that makes a real `GET /samples` against the candidate before anything is saved, and **Add sidecar**. Each row also has **Remove**. This is the guided counterpart, for a whole source, to the first-run LLM setup page's own `[llm.cloud.<name>]` guided add -- both exist because the generic Settings page can change a field that already exists but has no "new dict key" or "delete this key" operation, by design (see config_editor.py's own docstring).
+
+**The CLI**, for a console with no browser (status_page/resources_setup_cli.py, the same `test_source`/`save_source`/`remove_source` the page itself calls -- status_page/resources_setup.py):
+
+```
+python -m status_page.resources_setup_cli test --url http://10.0.0.5:8781 --token TOKEN
+python -m status_page.resources_setup_cli save --config path/to/config.toml --name llm-box --url http://10.0.0.5:8781 --token TOKEN
+python -m status_page.resources_setup_cli remove --config path/to/config.toml --name llm-box
+```
+
+Every subcommand prints one line of JSON (`{"ok": true, ...}` or `{"ok": false, "error": "..."}`) and exits 0 either way, so a calling script parses the JSON rather than branching on exit code.
+
+**`config.toml` directly** (your own copy; `config.example.toml` has the commented template):
 
 ```toml
 [status.resources]
@@ -170,11 +184,11 @@ url = "http://127.0.0.1:8781"               # the sidecar on this machine
 token = "env:STATUS_TOKEN_LOCAL"            # blank is fine only for a loopback sidecar with no clients
 
 [status.resources.sources.llm-box]
-url = "http://192.168.0.21:8781"
+url = "http://10.0.0.5:8781"                # some other machine on your LAN
 token = "env:LLM_BOX_RESOURCES_TOKEN"
 ```
 
-Restart the Admin app after changing it. A source that does not answer shows a red note on the Overview ("sidecar unreachable") and its history simply has a gap.
+Restart the Admin app after changing it, by any of the three paths: sources are read once, at startup, into the puller that pulls them. A source that does not answer shows a red note on the Overview ("sidecar unreachable") and its history simply has a gap.
 
 ## Setting up a machine
 

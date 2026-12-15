@@ -18,11 +18,11 @@ function renderRegistry(sk) {
   const args = (s) =>
     s.params.length
       ? s.params
-          .map(
-            (p) =>
-              `<span class="chip" title="${esc(p.description)}">${esc(p.name)}${p.enum ? ": " + esc(p.enum.join(" | ")) : ""}${p.required ? "" : " (optional)"}</span>`,
-          )
-          .join("")
+        .map(
+          (p) =>
+            `<span class="chip" title="${esc(p.description)}">${esc(p.name)}${p.enum ? ": " + esc(p.enum.join(" | ")) : ""}${p.required ? "" : " (optional)"}</span>`,
+        )
+        .join("")
       : '<span class="muted">none</span>';
   const state = (s) =>
     s.enabled ? (sk.enabled ? "enabled" : "off (skills disabled)") : "disabled";
@@ -60,9 +60,12 @@ function renderInstalled(sk) {
   const inst = sk.installed || [];
   const rej = sk.rejected || [];
   const bud = sk.budget;
-  $("installedSummary").textContent = bud
+  const summary = bud
     ? `${bud.enabled}/${bud.installed} enabled · ${bud.pinned}/${bud.max_pinned} pinned · stubs ${bud.tokens_used}/${bud.budget_tokens} tokens (context ${bud.context_tokens}) · ${rej.length} refused`
     : `${inst.length} installed · ${rej.length} refused`;
+  $("installedSummary").textContent = sk.sandbox_available
+    ? summary
+    : `not available on this computer yet (needs Linux and bwrap; see docs/ADR_WINDOWS_PORT.md) · ${summary}`;
   if (!inst.length && !rej.length) {
     $("installedTable").innerHTML =
       '<div class="empty">None installed. Try: python -m brain.skills.importer &lt;https-git-url | directory&gt;</div>';

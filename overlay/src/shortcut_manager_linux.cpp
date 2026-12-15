@@ -13,22 +13,33 @@ ShortcutManager::ShortcutManager(QObject *parent) : QObject(parent)
     // restart would stack another handler and fire each keypress twice
     // (toggle_interaction then opened and immediately closed the dialog).
     connect(KGlobalAccel::self(), &KGlobalAccel::globalShortcutActiveChanged, this,
-            [this](QAction *action, bool active) {
-                if (action == &m_toggleInteractionAction) {
+            [this](QAction *action, bool active)
+            {
+                if (action == &m_toggleInteractionAction)
+                {
                     if (active)
                         emit toggleInteractionTriggered();
-                } else if (action == &m_pushToTalkAction) {
-                    if (m_pushToTalkMode == QStringLiteral("toggle")) {
+                }
+                else if (action == &m_pushToTalkAction)
+                {
+                    if (m_pushToTalkMode == QStringLiteral("toggle"))
+                    {
                         if (active)
                             emit pushToTalkToggled();
-                    } else if (active) {
+                    }
+                    else if (active)
+                    {
                         emit pushToTalkPressed();
-                    } else {
+                    }
+                    else
+                    {
                         emit pushToTalkReleased();
                     }
                 }
             });
 }
+
+ShortcutManager::~ShortcutManager() = default;
 
 void ShortcutManager::registerToggleInteraction(const QString &keySequence)
 {

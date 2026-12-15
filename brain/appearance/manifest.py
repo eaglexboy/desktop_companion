@@ -103,7 +103,7 @@ def load_manifest(deploy_dir: Path) -> AssetManifest | None:
     path = manifest_path(deploy_dir)
     if not path.is_file():
         return None
-    return AssetManifest.model_validate_json(path.read_text())
+    return AssetManifest.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 def save_manifest(deploy_dir: Path, manifest: AssetManifest) -> None:

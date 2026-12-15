@@ -61,6 +61,10 @@ def test_intel_gpu_numbers_come_from_xpu_smi_output():
     assert collect.parse_xpu_ps("") == 0.0
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="read_process() is the /proc backend; Windows uses the psutil one",
+)
 def test_a_live_process_is_read_and_a_missing_one_is_none():
     info = collect.read_process(os.getpid())
     assert info is not None
@@ -81,6 +85,10 @@ def test_a_target_is_exactly_one_way_of_finding_a_process():
             collect.Target.from_config(bad)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="_pid_listening_on() is the /proc backend; Windows uses the psutil one",
+)
 def test_a_process_is_found_by_its_port_and_by_its_command_line():
     import socket
     import subprocess
@@ -129,6 +137,10 @@ def test_a_container_is_read_from_its_cgroup(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="backend='linux' is the /proc backend; Windows uses the psutil one",
+)
 async def test_the_collector_follows_each_target_and_skips_a_dead_one(
     monkeypatch,
 ):

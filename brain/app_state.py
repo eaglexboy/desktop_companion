@@ -20,12 +20,12 @@ from brain.language import TurnLanguage
 from brain.llm_pool import LLMPool
 from brain.personality.manager import PersonalityManager
 from brain.personality.state import PersonalityStore
-from brain.presence.desktop_bridge import DesktopPresenceBridge
 from brain.presence.placement import (
     Placement,
     ScreenInfo,
     WindowState,
 )
+from brain.presence.sources.base import PresenceSource
 from brain.router import Router
 from brain.skills.approval import ApprovalDesk
 from brain.skills.permissions import PermissionStore
@@ -53,7 +53,7 @@ class AppState:
     lipsync: RhubarbLipSync
     voice_selector: SeedVoiceSelector
     hub: OverlayHub
-    desktop_bridge: DesktopPresenceBridge | None
+    desktop_bridge: PresenceSource | None
     skills: SkillRegistry
     skill_state: SkillStateStore
     language: TurnLanguage

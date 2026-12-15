@@ -26,6 +26,7 @@ import contextvars
 import logging
 import os
 import shutil
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -105,7 +106,9 @@ class LinuxHost:
 
     def memory(self) -> tuple[int, int]:
         info = {}
-        for line in Path("/proc/meminfo").read_text().splitlines():
+        for line in (
+            Path("/proc/meminfo").read_text(encoding="utf-8").splitlines()
+        ):
             key, _, rest = line.partition(":")
             info[key] = int(rest.split()[0]) * KILOBYTE
         return info["MemTotal"], info["MemAvailable"]
@@ -115,7 +118,7 @@ class LinuxHost:
         fields = [
             int(x)
             for x in Path("/proc/stat")
-            .read_text()
+            .read_text(encoding="utf-8")
             .split("\n", 1)[0]
             .split()[1:9]
         ]
@@ -133,11 +136,33 @@ class LinuxHost:
     def tasks_headroom(self) -> int | None:
         root = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
         try:
-            limit = (root / "pids.max").read_text().strip()
-            used = int((root / "pids.current").read_text())
+            limit = (root / "pids.max").read_text(encoding="utf-8").strip()
+            used = int((root / "pids.current").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return None if limit == "max" else max(0, int(limit) - used)
+
+
+class NullHost:
+    """Where there is no live resource accounting yet (docs/ADR_WINDOWS_PORT.md
+    §2.5: skills, and so this governor, do not run before phase 8 there), so
+    nothing here needs to be accurate."""
+
+    def __init__(self) -> None:
+        self.cpus = os.cpu_count() or 1
+
+    def memory(self) -> tuple[int, int]:
+        return 0, 0
+
+    def busy_cpus(self) -> float:
+        return 0.0
+
+    def tasks_headroom(self) -> int | None:
+        return None
+
+
+def default_host() -> Host:
+    return LinuxHost() if sys.platform.startswith("linux") else NullHost()
 
 
 class SystemdGroups:
@@ -202,7 +227,10 @@ class SystemdGroups:
         path = self._file(unit, "memory.stat")
         try:
             stat = (
-                dict(line.split() for line in path.read_text().splitlines())
+                dict(
+                    line.split()
+                    for line in path.read_text(encoding="utf-8").splitlines()
+                )
                 if path
                 else {}
             )
@@ -213,7 +241,11 @@ class SystemdGroups:
     def cpu_seconds(self) -> float:
         try:
             assert self._dir is not None
-            first = (self._dir / "cpu.stat").read_text().split("\n", 1)[0]
+            first = (
+                (self._dir / "cpu.stat")
+                .read_text(encoding="utf-8")
+                .split("\n", 1)[0]
+            )
             return int(first.split()[1]) / 1e6
         except (AssertionError, OSError, ValueError, IndexError):
             return 0.0
@@ -297,7 +329,7 @@ class ResourceGovernor:
         interval_s: float = INTERVAL_S,
     ) -> None:
         self._approve = approve_excess
-        self._host = host or LinuxHost()
+        self._host = host or default_host()
         self._groups = groups or SystemdGroups()
         self._clock = clock
         self._interval = interval_s

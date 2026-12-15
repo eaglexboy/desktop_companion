@@ -112,10 +112,75 @@ _FAKE_BLENDER_HANGS = textwrap.dedent("""\
     time.sleep(999)
     """)
 
+# Windows equivalents of the three fixtures above, matched by identity in
+# _write_fake_blender. Kept as plain batch (and, for the OK case, a
+# companion .ps1) rather than shelling out to a `python` found on PATH: the
+# real _run_blender() launches with _clean_blender_env(), which deliberately
+# strips venv-prefixed PATH entries, and this project's venv may be the
+# *only* place "python" resolves on a dev machine. cmd.exe and
+# powershell.exe both live in System32, unaffected by that stripping.
+#
+# HANGS also has to avoid spawning any child process at all: CreateProcess
+# runs a .bat under a cmd.exe parent, and cancel_running_build()/the 160s
+# timeout only terminate that one PID -- Windows has no SIGTERM-style
+# signal that propagates to descendants, so a child left behind would keep
+# the stdout pipe open and communicate() would hang anyway even after the
+# parent is gone. A loop that never leaves cmd.exe itself sidesteps that.
+_FAKE_BLENDER_HANGS_WIN = "@echo off\r\n:loop\r\ngoto loop\r\n"
+
+_FAKE_BLENDER_FAIL_WIN = (
+    "@echo off\r\n"
+    "echo DESKMATE_BUILD_FAIL budget_exceeded: triangles=99999 (max 30000)\r\n"
+    "exit /b 1\r\n"
+)
+
+# Mirrors _FAKE_BLENDER_OK's build.json fields; keep the two in sync by hand
+# if either changes.
+_FAKE_BLENDER_OK_PS1 = textwrap.dedent(r"""
+    param([string]$Out)
+    $bytes = [byte[]](0x67,0x6c,0x54,0x46,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+    [System.IO.File]::WriteAllBytes($Out, $bytes)
+    $buildJsonPath = $Out.Substring(0, $Out.LastIndexOf('.')) + '.build.json'
+    $leaf = Split-Path $Out -Leaf
+    $json = @"
+    {"glb_filename": "$leaf", "sha256": "$('a' * 64)", "created_at": 1.0, "status": "ok", "seed": 42, "evaluated_triangles": 100, "size_bytes": 20, "has_face": true, "speech_indicator_mode": "viseme_shapekeys", "capabilities": {"has_head": true, "has_arms": false, "has_legs": false, "has_face": true}, "viseme_shape_keys": ["viseme_A","viseme_B","viseme_C","viseme_D","viseme_E","viseme_F","viseme_G","viseme_H","viseme_X"], "animation_clips": [{"name": "idle_lookaround", "loop": true, "duration_s": 4.0}, {"name": "move", "loop": true, "duration_s": 1.0}, {"name": "think", "loop": true, "duration_s": 3.0}], "bounds": {"height_m": 2.0, "width_m": 1.0, "depth_m": 1.0}, "warnings": []}
+    "@
+    [System.IO.File]::WriteAllText($buildJsonPath, $json)
+    Write-Output "DESKMATE_BUILD_OK $Out"
+    exit 0
+    """)
+
+_FAKE_BLENDER_OK_BAT = (
+    "@echo off\r\n"
+    "setlocal enabledelayedexpansion\r\n"
+    "set FOUND=\r\n"
+    "set OUT=\r\n"
+    "for %%A in (%*) do (\r\n"
+    "    if defined FOUND (\r\n"
+    '        set "OUT=%%~A"\r\n'
+    "        set FOUND=\r\n"
+    "    )\r\n"
+    '    if "%%~A"=="--out" set FOUND=1\r\n'
+    ")\r\n"
+    'powershell -NoProfile -ExecutionPolicy Bypass -File "{ps1}" -Out "%OUT%"\r\n'
+    "exit /b %ERRORLEVEL%\r\n"
+)
+
 
 def _write_fake_blender(
     tmp_path: Path, script: str, name: str = "fake_blender"
 ) -> str:
+    if os.name == "nt":
+        bat_path = tmp_path / f"{name}.bat"
+        if script is _FAKE_BLENDER_HANGS:
+            bat_path.write_text(_FAKE_BLENDER_HANGS_WIN)
+        elif script is _FAKE_BLENDER_FAIL:
+            bat_path.write_text(_FAKE_BLENDER_FAIL_WIN)
+        else:
+            ps1_path = tmp_path / f"{name}.ps1"
+            ps1_path.write_text(_FAKE_BLENDER_OK_PS1)
+            bat_path.write_text(_FAKE_BLENDER_OK_BAT.format(ps1=ps1_path))
+        return str(bat_path)
     path = tmp_path / name
     path.write_text(script)
     path.chmod(path.stat().st_mode | stat.S_IEXEC)

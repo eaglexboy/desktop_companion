@@ -22,7 +22,9 @@ mirrors brain/llm_pool.py's `build_cloud_client()` registry pattern exactly.
 from __future__ import annotations
 
 import base64
+import io
 import logging
+import wave
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,24 @@ def _read_voice_sample(config: TTSRemoteEntry) -> bytes | None:
     if not config.voice_sample:
         return None
     return Path(config.voice_sample).expanduser().read_bytes()
+
+
+def _require_wav(audio_bytes: bytes) -> None:
+    """Raises when `audio_bytes` is not a readable, non-empty WAV file. A 200 response with a
+    truncated/corrupt/empty body must count as this engine's failure (so TTSPool.synthesize --
+    brain/voice/tts.py -- cools it down and moves on to the next remote, or Piper), not get
+    written to `out_wav_path` as if it were a real clip: nothing downstream validates it before
+    the overlay's own MediaPlayer (Qt Multimedia, FFmpeg-backed on Windows) tries to decode it,
+    by which point this engine already looks like it succeeded and it's too late to fail over.
+    """
+    try:
+        with wave.open(io.BytesIO(audio_bytes), "rb") as clip:
+            if clip.getnframes() == 0:
+                raise wave.Error("0 frames")
+    except (wave.Error, EOFError) as exc:
+        raise RuntimeError(
+            f"engine returned {len(audio_bytes)} bytes that are not a valid WAV clip ({exc})"
+        ) from exc
 
 
 # The request fields the brain sets itself, so the settings controls leave them out.
@@ -139,6 +159,7 @@ class TTSServeBackend(TTSBackend):
         response.raise_for_status()
         data = response.json()
         audio_bytes = base64.b64decode(data["audio_base64"], validate=True)
+        _require_wav(audio_bytes)
         out_wav_path.parent.mkdir(parents=True, exist_ok=True)
         out_wav_path.write_bytes(audio_bytes)
 
@@ -256,6 +277,12 @@ class GenericOpenAITTSBackend(TTSBackend):
         payload.setdefault("response_format", "wav")
         response = await self._http.post(self._config.endpoint, json=payload)
         response.raise_for_status()
+        if payload["response_format"] == "wav":
+            # Only when WAV was actually asked for: a caller's own params may
+            # deliberately override response_format to something else (e.g.
+            # "mp3"), and out_wav_path's name is this project's own naming
+            # convention, not a claim about what's inside it.
+            _require_wav(response.content)
         out_wav_path.parent.mkdir(parents=True, exist_ok=True)
         out_wav_path.write_bytes(response.content)
 

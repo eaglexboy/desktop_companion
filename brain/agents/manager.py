@@ -35,6 +35,7 @@ from brain.events import emit
 from brain.messages import ui
 from brain.skills.approval import Question
 from brain.skills.permissions import Access, TaskGrant
+from brain.skills.sandbox import sandbox_available
 from brain.skills.work_clock import WorkClock, counting
 
 logger = logging.getLogger("deskmate.agents")
@@ -92,7 +93,9 @@ class TaskManager:
         on_notice: Callable[[str, dict], Awaitable[None]] | None = None,
         grant_for: Callable[[UserRequest], Awaitable[TaskGrant]] | None = None,
         language: Callable[[], str] = lambda: "",
+        available: Callable[[], bool] = sandbox_available,
     ) -> None:
+        self._available = available
         self._language = language  # of the turn that is starting a task
         self._plan_language: dict[str, str] = {}  # plan id -> as asked
         self._store = store
@@ -227,6 +230,10 @@ class TaskManager:
         goal = " ".join(goal.split())[:MAX_GOAL]
         if not cfg.enabled:
             raise TaskRefused("tasks are turned off ([agents] enabled)")
+        if not self._available():
+            raise TaskRefused(
+                "tasks cannot run on this computer yet (needs Linux and bwrap)"
+            )
         if not goal:
             raise TaskRefused("a task needs a goal")
         full = len(self._running) >= cfg.max_running
@@ -569,7 +576,7 @@ class TaskManager:
         try:
             area.mkdir(parents=True, exist_ok=True)
             path = area / "result.txt"
-            path.write_text(full)
+            path.write_text(full, encoding="utf-8")
         except OSError:
             return ""
         return f" (all of it is in the file {path}){kept}"

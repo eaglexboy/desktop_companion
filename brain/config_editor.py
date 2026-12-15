@@ -59,6 +59,7 @@ HELP: dict[str, str] = {
     "general.log_level": "How much the brain writes to its log.",
     "llm.local.base_url": "The local OpenAI-compatible server (vLLM, Ollama...).",
     "llm.local.model": "The model name that server serves.",
+    "llm.local.api_key": "Optional: only for a local server that gates itself behind a key (most don't need one).",
     "llm.local.context_tokens": "The model's real context window; skills size their prompt from it.",
     "llm.local.extra_body": "Extra fields sent with every request, as JSON.",
     "voice.tts.active_backend": "local = Piper only; remote = the engines below, Piper as the fallback.",
@@ -262,7 +263,7 @@ def file_hash(path: Path) -> str:
 def describe(path: Path) -> dict:
     """The file as groups of fields for a form."""
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         raw = tomllib.loads(text)
         settings = Settings.model_validate(raw)
     except (
@@ -396,7 +397,7 @@ def apply(path: Path, changes: list[dict], base_hash: str) -> dict:
     if not changes:
         raise ConfigEditError("nothing to change")
     index = _index(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     raw = tomllib.loads(text)
     doc = tomlkit.parse(text)
     planned: list[tuple[list[str], bool, Any]] = []
@@ -461,7 +462,7 @@ def apply(path: Path, changes: list[dict], base_hash: str) -> dict:
     os.chmod(backup, mode)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".config.")
     try:
-        with os.fdopen(fd, "w") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(new_text)
         os.chmod(tmp, mode)
         os.replace(tmp, path)
@@ -484,7 +485,9 @@ def restore_backup(path: Path) -> dict:
     if not backup.is_file():
         raise ConfigEditError("there is no earlier version to go back to")
     try:
-        Settings.model_validate(tomllib.loads(backup.read_text()))
+        Settings.model_validate(
+            tomllib.loads(backup.read_text(encoding="utf-8"))
+        )
     except (tomllib.TOMLDecodeError, ValidationError, ValueError) as exc:
         raise ConfigEditError(
             f"the earlier version is not usable either: {exc}"
@@ -492,8 +495,8 @@ def restore_backup(path: Path) -> dict:
     mode = path.stat().st_mode & 0o777
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".config.")
     try:
-        with os.fdopen(fd, "w") as handle:
-            handle.write(backup.read_text())
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(backup.read_text(encoding="utf-8"))
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:

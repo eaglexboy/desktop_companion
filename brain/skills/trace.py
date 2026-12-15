@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import posixpath
 import re
 import shutil
 import tempfile
@@ -353,9 +354,11 @@ class Interpreter:
     ) -> tuple[str, dict[str, Any]]:
         """The full path named by `args[index]`, and a flag if its directory is
         assumed or unknown."""
+        # Always a Linux path (strace, inside the bwrap sandbox), whatever
+        # host this runs on, so joined and normalised as one even on Windows.
         asked = string(args[index])
         if asked.startswith("/"):
-            return os.path.normpath(asked), {}
+            return posixpath.normpath(asked), {}
         base = annotation(args[at]) if at is not None else None
         flag: dict[str, Any] = {}
         if base is None:
@@ -363,7 +366,7 @@ class Interpreter:
             if base is None:
                 return asked, {"relative": True}
             flag = {"cwd_assumed": True}
-        return os.path.normpath(os.path.join(base, asked)), flag
+        return posixpath.normpath(posixpath.join(base, asked)), flag
 
     def _open(
         self,

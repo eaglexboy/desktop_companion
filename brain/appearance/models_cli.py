@@ -612,7 +612,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "add-animations":
         if args.retarget or args.file[0].suffix == ".fbx":
             options = (
-                json.loads(args.options.read_text()) if args.options else None
+                json.loads(args.options.read_text(encoding="utf-8"))
+                if args.options
+                else None
             )
             dest, clips = core.convert_mixamo_clips(
                 deploy_dir, args.file, args.name, options
@@ -627,7 +629,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.credits:
             core.credits_path(dest).write_text(
-                json.dumps(json.loads(args.credits.read_text()), indent=2)
+                json.dumps(
+                    json.loads(args.credits.read_text(encoding="utf-8")),
+                    indent=2,
+                )
                 + "\n"
             )
         print(

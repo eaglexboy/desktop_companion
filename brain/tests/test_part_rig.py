@@ -1,12 +1,12 @@
 """blender/part_rig.py rigs a model made of separate rigid parts, and `models rig-body` installs it.
 
-The Blender tests are skipped if `blender` is not on PATH; the validation ones need nothing.
+The Blender tests are skipped if `blender` can't be found (see
+brain.appearance.blender_locate.find_blender); the validation ones need nothing.
 """
 
 from __future__ import annotations
 
 import json
-import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -14,10 +14,12 @@ from pathlib import Path
 import pytest
 
 from brain.appearance import models
+from brain.appearance.blender_locate import find_blender
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+BLENDER = find_blender("blender")
 needs_blender = pytest.mark.skipif(
-    shutil.which("blender") is None, reason="blender binary not found on PATH"
+    BLENDER is None, reason="blender binary not found on PATH"
 )
 
 # A stick figure of boxes, 2 m tall, facing -Y, its left on +X: a head, two torso pieces, three pieces
@@ -51,7 +53,7 @@ def _gltf(path: Path) -> dict:
 
 def _blender(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["blender", "--background", "--factory-startup", *args],
+        [BLENDER or "blender", "--background", "--factory-startup", *args],
         capture_output=True,
         text=True,
         timeout=180,

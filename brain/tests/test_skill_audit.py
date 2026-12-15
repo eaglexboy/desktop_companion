@@ -7,6 +7,7 @@ them needs the internet: what they look at is attempts that are blocked."""
 from __future__ import annotations
 
 import json
+import os
 import socket
 import stat
 import struct
@@ -25,7 +26,7 @@ def read(log: AuditLog) -> list[dict]:
     return [
         json.loads(line)
         for path in sorted(log.directory.glob("*.jsonl"))
-        for line in path.read_text().splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
     ]
 
 
@@ -39,9 +40,12 @@ def test_records_are_appended_one_per_line_and_private(tmp_path):
     first, second = read(log)
     assert (first["event"], first["run"], first["v"]) == ("a", "run1", 1)
     assert (second["event"], second["run"]) == ("b", None) and second["ts"] > 0
-    assert stat.S_IMODE(log.directory.stat().st_mode) == 0o700
-    [file] = log.directory.iterdir()
-    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    if (
+        os.name != "nt"
+    ):  # Windows has no POSIX mode bits to check (ADR_WINDOWS_PORT.md 2.6)
+        assert stat.S_IMODE(log.directory.stat().st_mode) == 0o700
+        [file] = log.directory.iterdir()
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600
 
 
 def test_a_log_that_cannot_be_written_is_an_error(tmp_path):

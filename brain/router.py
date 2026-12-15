@@ -228,6 +228,19 @@ class Router:
             return False, "general", "escalation_threshold=always_local"
         if self._escalation_threshold == "always_cloud":
             return True, "general", "escalation_threshold=always_cloud"
+        if self._cloud_pool.is_empty:
+            # Nothing to escalate to: a single configured model (the local
+            # one; cloud providers are the only optional ones) means there is
+            # no routing decision to make. Calling the classifier here could
+            # never change the outcome -- handle()'s own escalate-but-empty
+            # fallback would force it back to local regardless -- so this
+            # skips that pointless extra LLM round-trip rather than merely
+            # correcting for it after the fact.
+            return (
+                False,
+                "general",
+                "only one LLM model configured; routing skipped",
+            )
         if self._classifier is None:
             return (
                 False,
@@ -412,6 +425,7 @@ def build_router(settings: Settings) -> Router:
             base_url=classifier_cfg.base_url,
             model=classifier_cfg.model,
             timeout_s=classifier_cfg.timeout_s,
+            api_key=classifier_cfg.api_key,
             extra_body=classifier_cfg.extra_body,
         )
     )

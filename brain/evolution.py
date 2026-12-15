@@ -54,7 +54,7 @@ from brain.llm_pool import LLMPool
 from brain.locales import alternation, words
 from brain.messages import message
 from brain.personality.state import PersonalityStore
-from brain.presence.desktop_bridge import PresenceState
+from brain.presence.state_machine import PresenceState
 from brain.router import Router
 
 logger = logging.getLogger("deskmate.evolution")
@@ -401,8 +401,8 @@ class AvatarEvolution:
     """Owns the real logic behind the two router tool stubs, the reflection
     loop's autonomous-redesign eligibility callback, the presence-transition
     reveal hook, boot-time staged-asset reconciliation, and asset-swap-failure
-    rollback. Constructed once and wired into the Router/reflect.py/
-    DesktopPresenceBridge by whatever assembles the daemon."""
+    rollback. Constructed once and wired into the Router/reflect.py/presence
+    source (brain.presence.sources) by whatever assembles the daemon."""
 
     def __init__(
         self,
@@ -431,6 +431,15 @@ class AvatarEvolution:
         self._unmet: str | None = None
         self._last_error: Exception | None = None
         ensure_catalogs_seeded(settings.deploy_dir)
+
+    def update_settings(self, settings: Settings, local_pool: LLMPool) -> None:
+        """Swap in reloaded settings and a freshly-built local LLM pool (main.py's
+        `_apply_reloaded_settings`) -- without this, an edited `[llm.local]` or
+        `[appearance]` value never took effect until brain was restarted, since
+        both were otherwise only ever read from the constructor's own snapshot.
+        """
+        self._settings = settings
+        self._local_pool = local_pool
 
     def wire_tools(self, router: Router) -> None:
         """Overwrites router.py's `change_appearance`/`revert_appearance`
@@ -545,7 +554,9 @@ class AvatarEvolution:
         repo_root = Path(__file__).resolve().parent.parent
         default_path = repo_root / self._settings.appearance.default_look_spec
         if default_path.is_file():
-            return LookSpec.model_validate(json.loads(default_path.read_text()))
+            return LookSpec.model_validate(
+                json.loads(default_path.read_text(encoding="utf-8"))
+            )
         return example_look_spec()
 
     def current_has_face(self) -> bool:
@@ -1145,9 +1156,11 @@ class AvatarEvolution:
     async def on_presence_transition(
         self, old_state: PresenceState, new_state: PresenceState
     ) -> None:
-        """Wired as `DesktopPresenceBridge`'s `on_transition` callback.
-        Reveals a staged build exactly on an Away|Idle -> Active edge, never
-        on boot (boot reconciliation is a separate method below)."""
+        """Wired as the presence source's `on_transition` callback (either
+        `LinuxKdeDesktopSource` or `WindowsDesktopSource`). Reveals a staged
+        build exactly on an Away|Idle -> Active edge, never on boot (boot
+        reconciliation is a separate method below)."""
+        logger.info("presence transition: %s -> %s", old_state, new_state)
         if (
             new_state != PresenceState.ACTIVE
             or old_state == PresenceState.ACTIVE
@@ -1163,9 +1176,9 @@ class AvatarEvolution:
         try:
             result = reveal_staged(self._settings, version)
         except Exception:
-            # Must never crash the caller -- this runs inside a
-            # DesktopPresenceBridge watcher task, and an uncaught
-            # exception here would take that whole task down.
+            # Must never crash the caller -- this runs inside the presence
+            # source's own background task, and an uncaught exception here
+            # would take that whole task down.
             # The staged file can legitimately go missing between boot
             # reconciliation and an observed transition (e.g. manual
             # cleanup mid-session); clear the stale pointer and move on.

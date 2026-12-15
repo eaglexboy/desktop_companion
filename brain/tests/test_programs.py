@@ -8,6 +8,16 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.skipif(
+    os.name == "nt",
+    reason=(
+        "brain/skills/programs.py finds a skill's programs for the Linux "
+        "bwrap sandbox (Unix PATH search, shebangs, the executable bit, "
+        "nvm/cargo/pipx symlinks); skills are off on Windows until the "
+        "native sandbox of docs/ADR_WINDOWS_PORT.md phase 8"
+    ),
+)
+
 from brain.skills import sandbox
 from brain.skills.approval import ALLOW_ONCE, DENY, ApprovalDesk
 from brain.skills.permissions import (

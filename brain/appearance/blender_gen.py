@@ -25,6 +25,8 @@ import json
 import logging
 import os
 import shutil
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -32,6 +34,7 @@ from pathlib import Path
 from typing import Literal
 
 from blender.viseme_shapekeys import VISEME_CODES
+from brain.appearance.blender_locate import find_blender
 from brain.appearance.glb_tools import hoist_skinned_meshes
 from brain.appearance.manifest import (
     AssetManifest,
@@ -54,6 +57,7 @@ GLTF_MAGIC = b"glTF"
 
 _build_lock = asyncio.Lock()
 _current_proc: asyncio.subprocess.Process | None = None
+_cancel_requested = False
 
 
 class GenerationError(RuntimeError):
@@ -109,6 +113,17 @@ def _discard_scratch(build_dir: Path) -> None:
     shutil.rmtree(build_dir, ignore_errors=True)
 
 
+def _no_window_flags() -> dict[str, int]:
+    """On Windows, keeps a blender.exe child from popping the brain's own
+    console back into view -- that console is deliberately hidden (see
+    deploy/windows/run_hidden.ps1); a child attaching to it without
+    CREATE_NO_WINDOW makes Windows show it again regardless. A no-op on
+    POSIX, where CREATE_NO_WINDOW doesn't exist."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
 async def _run_blender(
     settings: Settings,
     spec_path: Path,
@@ -120,8 +135,13 @@ async def _run_blender(
     discard on expiry), and parses the DESKMATE_BUILD_OK/FAIL stdout
     contract. Returns the parsed build.json dict on success."""
     global _current_proc
+    blender_bin = find_blender(settings.appearance.blender_bin)
+    if blender_bin is None:
+        raise GenerationError(
+            f"blender executable {settings.appearance.blender_bin!r} was not found"
+        )
     args = [
-        settings.appearance.blender_bin,
+        blender_bin,
         "--background",
         "--factory-startup",
         "--python",
@@ -144,6 +164,7 @@ async def _run_blender(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=_clean_blender_env(),
+        **_no_window_flags(),
     )
     _current_proc = proc
     try:
@@ -161,10 +182,16 @@ async def _run_blender(
     finally:
         _current_proc = None
 
+    global _cancel_requested
+    was_cancelled, _cancel_requested = _cancel_requested, False
     stdout_text = stdout.decode(errors="replace")
-    if proc.returncode == -15:  # SIGTERM, from cancel_running_build()
+    # -15 is SIGTERM's returncode on POSIX; on Windows terminate() maps to
+    # TerminateProcess, which carries no such signal-derived returncode, so
+    # the flag set by cancel_running_build() is what actually detects this
+    # there.
+    if was_cancelled or proc.returncode == -15:
         raise BuildCancelledError(
-            "build cancelled (SIGTERM) to prioritize a higher-priority request"
+            "build cancelled to prioritize a higher-priority request"
         )
     if "DESKMATE_BUILD_OK" not in stdout_text:
         last_line = next(
@@ -187,7 +214,7 @@ async def _run_blender(
         raise GenerationError(
             f"blender exited OK but {build_json_path.name} is missing"
         )
-    build_json = json.loads(build_json_path.read_text())
+    build_json = json.loads(build_json_path.read_text(encoding="utf-8"))
     if build_json.get("status") != "ok":
         raise GenerationError(f"build.json status != 'ok': {build_json}")
     return build_json
@@ -395,7 +422,7 @@ def reveal_staged(settings: Settings, version: int) -> CompileResult:
             f"no staged build found for version {version} under {settings.staged_dir}"
         )
 
-    meta = json.loads(meta_path.read_text())
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
     existing_manifest = load_manifest(settings.deploy_dir)
     result = _publish_version(
         settings,
@@ -414,8 +441,10 @@ def cancel_running_build() -> bool:
     redesign needs to cancel an autonomous build already in progress.
     Returns True if a build was actually running and signalled, False if
     there was nothing to cancel."""
+    global _cancel_requested
     if _current_proc is None:
         return False
+    _cancel_requested = True
     _current_proc.terminate()
     return True
 

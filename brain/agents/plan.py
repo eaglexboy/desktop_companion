@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -166,8 +167,9 @@ def clean_steps(raw: object) -> list[dict[str, Any]]:
 
 def _in_sandbox_tmp(path: str) -> bool:
     """The sandbox's own /tmp (which holds the task's folder): writing there
-    changes nothing of the user's."""
-    path = os.path.normpath(path)
+    changes nothing of the user's. Always a Linux (bwrap) path, regardless of
+    the host this runs on, so normalised as one even on Windows."""
+    path = posixpath.normpath(path)
     return path == "/tmp" or path.startswith("/tmp/")
 
 

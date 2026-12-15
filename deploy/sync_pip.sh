@@ -24,6 +24,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"  # repo root
 
+# On Git Bash/MSYS (Windows), pip installs as a native Windows exe
+# (.venv/Scripts/pip.exe below) that doesn't understand MSYS's own
+# /d/agent-style paths -- only this script's own bash side does.
+# Confirmed live: passing that path straight to pip's -e argument failed
+# with "is not a valid editable requirement". Converted once here, right
+# after computing it, so every use below already gets a path Windows pip
+# can actually read. A no-op on real Linux/macOS, where cygpath doesn't exist.
+if command -v cygpath >/dev/null 2>&1; then
+    SCRIPT_DIR="$(cygpath -w "$SCRIPT_DIR")"
+fi
+
 # Personal paths come from the same config.toml everything else uses.
 CONFIG_FILE="${DESKMATE_CONFIG_FILE:-$HOME/.config/deskmate/config.toml}"
 if [ ! -f "$CONFIG_FILE" ]; then
@@ -40,6 +51,23 @@ if [ "$#" -eq 0 ]; then
     set -- -e "${SCRIPT_DIR}[dev]"
 fi
 
+# Resolves a leading "." in any install argument -- the documented
+# `-e '.[extras]'` pattern, meaning "this project" -- to the actual repo
+# root. By the time pip runs below, this script has already cd'd into
+# $LOCAL_SOURCE (storage.workspace_dir); a bare "." there means that
+# scratch directory, not this project (confirmed live: `-e '.[dev]'`
+# with a workspace_dir outside the repo failed with "does not appear to
+# be a Python project"). Only a leading "." is touched -- an unrelated
+# package spec or flag (-e, --upgrade, numpy==1.2.3, ...) is left alone.
+args=()
+for arg in "$@"; do
+    case "$arg" in
+    . | .\[*]) args+=("${SCRIPT_DIR}${arg#.}") ;;
+    *) args+=("$arg") ;;
+    esac
+done
+set -- "${args[@]}"
+
 echo "=========================================================="
 echo " Starting Isolated Local Build Sequence"
 echo "=========================================================="
@@ -48,21 +76,45 @@ echo "--> Moving to local workspace: $LOCAL_SOURCE"
 mkdir -p "$LOCAL_SOURCE"
 cd "$LOCAL_SOURCE"
 
-if [ ! -f "$VENV_DIR/bin/activate" ]; then
+# DESKMATE_VENV_PYTHON overrides the interpreter venv creation uses --
+# unset on Linux/macOS, where plain "python3" is fine. On Windows, where a
+# machine commonly has several Python versions installed side by side,
+# bare "python3"/"python" (and even the py launcher's own bare default)
+# all tend to resolve to whichever is newest -- confirmed live, that
+# newest one had no onnxruntime wheel built for it yet at all, failing
+# the whole install. deploy/windows/storage_setup_probe.ps1 sets this to
+# whichever installed version actually gets through pip's dependency
+# resolution, trying newest-first and falling back, rather than this
+# script guessing.
+VENV_CREATE_PYTHON="${DESKMATE_VENV_PYTHON:-python3}"
+if [ ! -f "$VENV_DIR/bin/activate" ] && [ ! -f "$VENV_DIR/Scripts/activate" ]; then
     echo "--> Local .venv not found. Creating a fresh virtual environment..."
-    python3 -m venv --upgrade-deps "$VENV_DIR" || python3 -m venv "$VENV_DIR"
+    "$VENV_CREATE_PYTHON" -m venv --upgrade-deps "$VENV_DIR" || "$VENV_CREATE_PYTHON" -m venv "$VENV_DIR"
 fi
 
-if [ ! -f "$VENV_DIR/bin/pip" ]; then
+# A real POSIX python3 (Linux/macOS) lays out bin/; a native Windows
+# python.exe always lays out Scripts/ instead, no matter which shell asked
+# for the venv -- confirmed live, python3 -m venv run from Git Bash on
+# Windows produces Scripts/python.exe, never bin/python3. Detected once
+# here instead of assumed, so this script works unmodified either way.
+if [ -f "$VENV_DIR/Scripts/python.exe" ]; then
+    VENV_PYTHON="$VENV_DIR/Scripts/python.exe"
+    VENV_PIP="$VENV_DIR/Scripts/pip.exe"
+else
+    VENV_PYTHON="$VENV_DIR/bin/python3"
+    VENV_PIP="$VENV_DIR/bin/pip"
+fi
+
+if [ ! -f "$VENV_PIP" ]; then
     echo "--> Bootstrapping pip into local virtual environment..."
-    "$VENV_DIR/bin/python3" -m ensurepip --upgrade
+    "$VENV_PYTHON" -m ensurepip --upgrade
 fi
 
 echo "--> Upgrading core packaging tools..."
-"$VENV_DIR/bin/python3" -m pip install --upgrade pip setuptools wheel
+"$VENV_PYTHON" -m pip install --upgrade pip setuptools wheel
 
 echo "--> Installing: $*"
-"$VENV_DIR/bin/python3" -m pip install "$@"
+"$VENV_PYTHON" -m pip install "$@"
 
 echo "=========================================================="
 echo " Local Build Complete: $LOCAL_SOURCE/$VENV_DIR"

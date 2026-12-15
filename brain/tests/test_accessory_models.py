@@ -313,9 +313,9 @@ def test_add_accessory_installs_the_file_and_sidecar(deploy, tmp_path):
         offset=(0, 0, 0.05),
     )
     assert dest.is_file()
-    assert json.loads(dest.with_suffix(".json").read_text())["requires"] == [
-        "has_head"
-    ]
+    assert json.loads(dest.with_suffix(".json").read_text(encoding="utf-8"))[
+        "requires"
+    ] == ["has_head"]
     with pytest.raises(SystemExit):
         models.add_accessory(deploy, source, "socket_nowhere", "x")
 
@@ -484,7 +484,7 @@ def test_the_generator_and_the_brain_agree_on_where_an_outfit_lives(deploy):
 
     # the generator is split into parts (generator.py and blender/gen_*.py): it is in one of them
     sources = [
-        p.read_text()
+        p.read_text(encoding="utf-8")
         for p in sorted(
             (Path(__file__).resolve().parents[2] / "blender").glob("gen*.py")
         )
@@ -555,9 +555,9 @@ def test_generate_face_sidecar_never_overwrites_a_hand_made_one_unless_forced(
 
     monkeypatch.setattr(models, "_generator_run", fake)
     assert models.generate_face_sidecar(model) == "exists" and not calls
-    assert json.loads(models.face_sidecar_path(model).read_text()) == {
-        "hand": "made"
-    }
+    assert json.loads(
+        models.face_sidecar_path(model).read_text(encoding="utf-8")
+    ) == {"hand": "made"}
     assert (
         models.generate_face_sidecar(model, force=True) == "written"
         and len(calls) == 1
@@ -1809,23 +1809,25 @@ def test_add_accessory_records_the_bodies_it_is_for(deploy, tmp_path):
         "Cut",
         bodies=["standard_humanoid_male"],
     )
-    assert json.loads(dest.with_suffix(".json").read_text())["bodies"] == [
-        "standard_humanoid_male"
-    ]
+    assert json.loads(dest.with_suffix(".json").read_text(encoding="utf-8"))[
+        "bodies"
+    ] == ["standard_humanoid_male"]
     everyone = models.add_accessory(deploy, source, "socket_head_top", "Any")
-    assert "bodies" not in json.loads(everyone.with_suffix(".json").read_text())
+    assert "bodies" not in json.loads(
+        everyone.with_suffix(".json").read_text(encoding="utf-8")
+    )
 
 
 def test_add_accessory_records_skin_and_units_only_when_asked(deploy, tmp_path):
     source = tmp_path / "hair.glb"
     source.write_bytes(_glb({"asset": {"version": "2.0"}, "meshes": [{}]}))
     plain = models.add_accessory(deploy, source, "socket_head_top", "Plain")
-    meta = json.loads(plain.with_suffix(".json").read_text())
+    meta = json.loads(plain.with_suffix(".json").read_text(encoding="utf-8"))
     assert "skin" not in meta and "units" not in meta
     hair = models.add_accessory(
         deploy, source, "socket_head_top", "Cut", skin="body", units="body"
     )
-    meta = json.loads(hair.with_suffix(".json").read_text())
+    meta = json.loads(hair.with_suffix(".json").read_text(encoding="utf-8"))
     assert meta["skin"] == "body" and meta["units"] == "body"
     found = {m.item: m for m in models.discover_accessory_models(deploy)}
     assert found["Cut"].skin == "body" and found["Cut"].units == "body"

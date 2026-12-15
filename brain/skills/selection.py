@@ -33,6 +33,7 @@ from brain.skills.manage import (
     resolve,
     search_entries,
 )
+from brain.skills.sandbox import sandbox_available
 from brain.skills.search import (
     Decision,
     Hit,
@@ -112,10 +113,12 @@ class SkillCatalog:
         states: SkillStateStore,
         *,
         clock: Callable[[], float] = time.monotonic,
+        available: Callable[[], bool] = sandbox_available,
     ) -> None:
         self._settings = get_settings
         self._states = states
         self._clock = clock
+        self._available = available
         self._views: list[SkillView] = []
         self._index = Index(())
         self._built: tuple[float, tuple] | None = None  # when, signature
@@ -161,14 +164,21 @@ class SkillCatalog:
             return
         root = self._settings().skills_dir
         skills, _rejected = discover(root)
-        views = build_views(root, skills, self._states.all())
+        views = build_views(
+            root,
+            skills,
+            self._states.all(),
+            wsl2_allowed=lambda: self._settings().skills.wsl2_allowed,
+        )
         self._views = views
-        entries = search_entries(views)
+        entries = search_entries(views) if self._available() else []
         self._index = Index(entries)
         self._built = (now, signature)
 
     def enabled(self) -> list[SkillView]:
         self._refresh()
+        if not self._available():
+            return []
         return [v for v in self._views if v.enabled]
 
     def _view(self, skill_id: str) -> SkillView:
@@ -204,7 +214,7 @@ class SkillCatalog:
         searching (agents/loop.py).
         """
         self._refresh()
-        if not len(self._index):
+        if not self._available() or not len(self._index):
             return ""
         cap = self._settings().skills.max_hint_categories
         names = sorted({v.skill.name for v in self.enabled()})
@@ -244,7 +254,7 @@ class SkillCatalog:
         if lenient and not hits:
             # A model words a request its own way ("fetch a page") and a skill words itself another
             # ("scrape"). With only a few installed, showing them all beats an answer of "none".
-            ids = sorted(v.id for v in self._views if v.enabled)
+            ids = sorted(v.id for v in self.enabled())
             if 0 < len(ids) <= top_k:
                 hits = [Hit(i, 0.0) for i in ids]
                 everything = True
@@ -263,7 +273,7 @@ class SkillCatalog:
     def offer(self) -> Found:
         """Every enabled skill that fits the budget, for a helper's start."""
         self._refresh()
-        ids = sorted(v.id for v in self._views if v.enabled)
+        ids = sorted(v.id for v in self.enabled())
         return self._found([Hit(i, 0.0) for i in ids])
 
     def _found(self, hits: list[Hit]) -> Found:
@@ -291,7 +301,7 @@ class SkillCatalog:
             view = resolve(self._views, ref)
         except StateChangeError as exc:
             raise SelectionError(str(exc)) from exc
-        if not view.enabled:
+        if not view.enabled or not self._available():
             raise SelectionError(f"no skill {ref!r} is available")
         tokens = context.estimate_tokens(view.skill.body)
         if tokens > self.activation_budget():

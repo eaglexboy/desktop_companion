@@ -35,7 +35,7 @@ from brain.language import (
 from brain.messages import has_language, message
 from brain.personality.prompts import build_system_prompt, rank_memory_notes
 from brain.personality.state import MAX_STANDING_IN_PROMPT
-from brain.presence.desktop_bridge import PresenceState
+from brain.presence.state_machine import PresenceState
 from brain.presence.placement import (
     ScreenInfo,
     WindowState,
@@ -395,13 +395,17 @@ async def _speak(
     synthesizes, and envelopes are broadcast in order as each lip-sync
     finishes. Doing lip-sync inline (as an earlier version did) added its
     full duration to every sentence's latency and left audible gaps."""
-    if state.tts_pool.is_empty:
-        return
     utterance_id = utterance_id or f"utt_{int(time.time() * 1000)}"
     profile = state.language.profile
     chunks: list[tuple[str, str | None]]
     reply_language = language  # the dominant language: drives bubble direction
-    if language is None:
+    if state.tts_pool.is_empty:
+        # No engine at all (e.g. Piper missing and no remote configured):
+        # synthesize() below will fail every chunk and the per-chunk handler
+        # already broadcasts text-only -- same as a mid-utterance synthesis
+        # failure. Speaking nothing must not mean showing nothing.
+        chunks = [(sentence, language) for sentence in split_sentences(text)]
+    elif language is None:
         chunks = [(sentence, None) for sentence in split_sentences(text)]
     else:
         # One language per reply unless the character code-switches (ADR 2.6.1);
@@ -594,16 +598,27 @@ async def _speak(
                     len(sentences),
                 )
         except Exception:
-            # A voice-pipeline failure must never take down chat itself -- the
-            # reply was already broadcast as text via chat_response before
-            # this is ever called. A failed sentence is skipped; the rest of
-            # the reply is still spoken.
+            # A voice-pipeline failure must never take down chat itself, nor
+            # leave the overlay's own bubble silent. chat_response (emitted
+            # earlier) only ever reaches the Admin app's activity feed --
+            # "nothing in the brain reads events back" by brain/events.py's
+            # own design -- so without also reaching the overlay here, this
+            # reply never showed up on screen at all, not even as text.
+            # Falls through to the same lip_task/broadcast_when_ready() every
+            # successful chunk goes through, pointing at a wav_path that was
+            # never written: the overlay's own skipUnplayableChunk()
+            # (Main.qml) already exists for exactly this -- "a missing or
+            # broken audio file never starts, so it never stops either" --
+            # shows the bubble, plays nothing, and advances to the next
+            # chunk on its own. lipsync() and broadcast_when_ready() below
+            # each already tolerate a missing wav_path themselves (a failed
+            # rhubarb run / wave.open() raises, both are caught locally),
+            # so nothing more is needed here than not skipping them.
             logger.exception(
-                "TTS synthesis failed for utterance %r chunk %d",
+                "TTS synthesis failed for utterance %r chunk %d; sending as text-only (no audio)",
                 utterance_id,
                 chunk_seq,
             )
-            continue
 
         lip_task = asyncio.create_task(
             lipsync(wav_path, sentence, chunk_seq, chunk_language)
@@ -1027,6 +1042,7 @@ async def _broadcast_set_position(
     state: AppState, window: WindowState | None, screens: list[ScreenInfo]
 ) -> None:
     if not screens:
+        logger.info("placement skipped: no screens reported")
         return
     avatar_size = (
         state.settings.presence.avatar_width_px,
@@ -1038,6 +1054,20 @@ async def _broadcast_set_position(
         avatar_size,
         margin=state.settings.presence.margin_px,
         display_affinity=state.settings.presence.display_affinity,
+    )
+    logger.info(
+        "placement computed: hidden=%s pos=(%s,%s) screen=%s -- %d screen(s) %s, window=%s",
+        placement.hidden,
+        placement.x,
+        placement.y,
+        placement.screen_name,
+        len(screens),
+        [(s.name, s.rect) for s in screens],
+        (
+            None
+            if window is None
+            else f"{window.screen_name!r} fullscreen={window.fullscreen} rect={window.rect}"
+        ),
     )
     state.last_placement = placement
     emit(

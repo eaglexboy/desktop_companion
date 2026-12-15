@@ -40,7 +40,11 @@ def test_the_only_shipped_profile_is_the_supported_source():
 
 def test_with_only_the_supported_source_the_base_roles_are_all_there_is():
     with pp.use_profiles(
-        [json.loads((pp.PACKS_DIR / "quaternius.json").read_text())]
+        [
+            json.loads(
+                (pp.PACKS_DIR / "quaternius.json").read_text(encoding="utf-8")
+            )
+        ]
     ):
         assert set(al.library_roles()) == {
             "idle",
@@ -386,12 +390,16 @@ def test_add_profile_checks_it_and_will_not_overwrite_without_being_told(
     source.write_text(json.dumps(profile("mine", roles={"greet": ["My_Wave"]})))
     dest = models.add_profile(deploy, source)
     assert dest == deploy / "assets" / "animation_profiles" / "mine.json"
-    assert json.loads(dest.read_text())["roles"] == {"greet": ["My_Wave"]}
+    assert json.loads(dest.read_text(encoding="utf-8"))["roles"] == {
+        "greet": ["My_Wave"]
+    }
     with pytest.raises(SystemExit, match="already installed"):
         models.add_profile(deploy, source)
     source.write_text(json.dumps(profile("mine", roles={"greet": ["Other"]})))
     models.add_profile(deploy, source, replace=True)
-    assert json.loads(dest.read_text())["roles"] == {"greet": ["Other"]}
+    assert json.loads(dest.read_text(encoding="utf-8"))["roles"] == {
+        "greet": ["Other"]
+    }
     source.write_text(json.dumps(profile("bad", roles={"nope": ["A"]})))
     with pytest.raises(SystemExit, match="'nope' is not a role"):
         models.add_profile(deploy, source)
@@ -410,4 +418,6 @@ def test_the_users_profiles_go_in_a_bundle_with_the_models(tmp_path):
     target.mkdir()
     bundle.import_bundle(out, target)
     copied = target / "assets" / "animation_profiles" / "mine.json"
-    assert json.loads(copied.read_text())["roles"] == {"greet": ["My_Wave"]}
+    assert json.loads(copied.read_text(encoding="utf-8"))["roles"] == {
+        "greet": ["My_Wave"]
+    }

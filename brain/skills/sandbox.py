@@ -26,6 +26,7 @@ import contextlib
 import dataclasses
 import os
 import shutil
+import sys
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -118,8 +119,34 @@ SECRET_PLACES = frozenset(
         ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config",
         ".password-store", ".mozilla", ".pki", ".netrc", ".git-credentials",
         ".claude", "keyrings",
+        # Windows: Credential Manager's and DPAPI's own stores, wherever under
+        # AppData they turn up (checked by name, at any depth -- see below).
+        "Credentials", "Vault", "Crypto",
     }
 )  # fmt: skip
+
+# Windows-only: environment variables naming system trees never grantable, read
+# or write, through the ordinary approval flow -- a skill still sees the
+# system's programs, through the AppContainer's own default ACL grants
+# (confirmed live, ADR spike S3), not through this. Read fresh each call: a
+# test may need to point them elsewhere, and they do not change in a real run.
+_WINDOWS_TREE_VARS = (
+    "SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)",
+    "ProgramW6432", "ProgramData",
+)  # fmt: skip
+# AppData is where almost every per-user Windows program lives (ADR spike S3:
+# a skill's own interpreter there needs an explicit grant to even load) --
+# unlike a Linux dot-folder, it cannot be blanket-refused for a *program*
+# grant without breaking that case, so it is blocked only for an ordinary one
+# the same way a dot-folder is, and `SECRET_PLACES` above still catches the
+# specific credential stores nested inside it either way.
+_WINDOWS_APPDATA_NAME = "AppData"
+# The one part of AppData that is not an app's own settings or secrets: the
+# user's actual %TEMP%, which many real tools (and pytest's own `tmp_path`,
+# found live breaking this exact rule) put under AppData\Local\Temp. Carved
+# out of the AppData block above rather than widening it, since the rest of
+# AppData is still exactly what that rule means to catch.
+_WINDOWS_APPDATA_TEMP = ("AppData", "Local", "Temp")
 
 
 def check_grant(
@@ -152,17 +179,25 @@ def check_grant(
     for tree in _FORBIDDEN_TREES:
         if real.is_relative_to(tree):
             raise refuse(f"{tree} is a system location")
+    if sys.platform == "win32":
+        for var in _WINDOWS_TREE_VARS:
+            value = os.environ.get(var)
+            if value and real.is_relative_to(value):
+                raise refuse(f"{value} is a system location")
     home = (home or Path.home()).resolve()
     if home.is_relative_to(real):
         raise refuse("it contains the whole home directory")
     if real.is_relative_to(home):
         inside = real.relative_to(home).parts
         if program:
-            # Programs are often installed in a hidden folder (nvm, cargo, pipx): allowed
-            # there, but never next to keys.
+            # Programs are often installed in a hidden folder (nvm, cargo, pipx) or,
+            # on Windows, under AppData: allowed there, but never next to keys.
             if any(part in SECRET_PLACES for part in inside):
                 raise refuse("it is where keys and settings are kept")
-        elif inside[0].startswith("."):
+        elif inside[0].startswith(".") or (
+            inside[0] == _WINDOWS_APPDATA_NAME
+            and inside[: len(_WINDOWS_APPDATA_TEMP)] != _WINDOWS_APPDATA_TEMP
+        ):
             raise refuse(
                 "hidden files in the home directory hold keys and settings"
             )
@@ -312,6 +347,17 @@ def find_bwrap() -> str:
     if found is None:
         raise RuntimeError(BWRAP_MISSING)
     return found
+
+
+def sandbox_available() -> bool:
+    """Whether a skill could run here at all (docs/ADR_WINDOWS_PORT.md §2.5).
+    On Linux: `bwrap` installed. On Windows: always -- AppContainer and Job
+    Objects (brain/skills/sandbox_windows.py) are part of every real install
+    and need nothing extra, unlike `bwrap`. Checked fresh each time, like
+    `find_bwrap()` always has been; nothing here caches it."""
+    if sys.platform == "win32":
+        return True
+    return shutil.which("bwrap") is not None
 
 
 class SandboxRunner:

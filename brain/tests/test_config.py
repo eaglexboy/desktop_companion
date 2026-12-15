@@ -17,6 +17,7 @@ from brain.config import (
     LogLevel,
     Settings,
     TTSConfig,
+    check_storage_dirs_are_real,
     load_service_environment,
 )
 
@@ -114,9 +115,71 @@ def test_repo_config_example_toml_round_trips() -> None:
 
     assert settings.storage.workspace_dir
     assert settings.llm.local.model
-    # The keyed voice.tts.remote table has at least one real example entry
-    assert settings.voice.tts.remote
-    assert any(entry.enabled for entry in settings.voice.tts.remote.values())
+    # [voice.tts.remote.*] is left commented out (copy/paste documentation,
+    # per its own "Example configuration" heading) rather than shipping an
+    # entry enabled by default against a placeholder server, so the keyed
+    # table parses empty here -- a fresh install falls back to local Piper.
+    assert settings.voice.tts.remote == {}
+    # config.example.toml's own placeholder paths are deliberately left in
+    # (this is a schema smoke test, not a "did the user edit it" check --
+    # that one is check_storage_dirs_are_real, tested below), but confirm
+    # the assumption those tests rely on: this file really does still carry
+    # the literal placeholder, so a fresh copy of it would be caught.
+    with pytest.raises(ConfigError):
+        check_storage_dirs_are_real(settings.storage)
+
+
+def test_check_storage_dirs_are_real_rejects_the_unedited_example_placeholder(
+    tmp_path: Path,
+) -> None:
+    toml = """
+[storage]
+workspace_dir = "/path/to/fast/local/scratch/agent"
+deploy_dir = "/tmp/deskmate-test-deploy"
+
+[llm.local]
+base_url = "http://127.0.0.1:11434/v1"
+model = "test-model"
+"""
+    path = _write(tmp_path, toml)
+    settings = Settings.model_validate(_load_toml(path))
+
+    with pytest.raises(ConfigError, match="workspace_dir"):
+        check_storage_dirs_are_real(settings.storage)
+
+
+def test_check_storage_dirs_are_real_accepts_a_real_path(
+    tmp_path: Path,
+) -> None:
+    path = _write(tmp_path, MINIMAL_TOML)
+    settings = Settings.model_validate(_load_toml(path))
+
+    check_storage_dirs_are_real(settings.storage)  # does not raise
+
+
+def test_ensure_dirs_refuses_to_bootstrap_against_the_placeholder(
+    tmp_path: Path,
+) -> None:
+    """The real guard that matters: Settings.ensure_dirs() is what every
+    real startup calls before touching disk -- confirmed live on Windows
+    that, without this check, it silently creates real state under a
+    nonsense `C:\\path\\to\\...` directory instead of failing loudly."""
+    toml = f"""
+[storage]
+workspace_dir = "/path/to/fast/local/scratch/agent"
+deploy_dir = "{(tmp_path / "deploy").as_posix()}"
+
+[llm.local]
+base_url = "http://127.0.0.1:11434/v1"
+model = "test-model"
+"""
+    path = _write(tmp_path, toml)
+    settings = Settings.model_validate(_load_toml(path))
+
+    with pytest.raises(ConfigError, match="workspace_dir"):
+        settings.ensure_dirs()
+
+    assert not (tmp_path / "deploy").exists()
 
 
 def test_keyed_llm_cloud_table_with_multiple_providers(tmp_path: Path) -> None:
@@ -621,7 +684,8 @@ def test_commands_run_by_hand_get_the_variables_the_services_are_given(
         "# a comment\n; another\n\nPLAIN=abc=def\nQUOTED='q v'\n"
         "ALREADY=from-file\nnot a line\n"
     )
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    config_home_env = "LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME"
+    monkeypatch.setenv(config_home_env, str(tmp_path))
     monkeypatch.setenv("ALREADY", "from-shell")
     # registered with monkeypatch so that what the call adds is removed again
     for name in ("PLAIN", "QUOTED"):

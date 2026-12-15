@@ -2,9 +2,9 @@
 
 No machine-specific values live in this repository. Every path, host, and
 secret comes from an external TOML file, by default
-`$XDG_CONFIG_HOME/deskmate/config.toml` (overridable via
-`DESKMATE_CONFIG_FILE`). `config.example.toml` is the template; copy it
-there and fill it in.
+`$XDG_CONFIG_HOME/deskmate/config.toml` (on Windows, under %LOCALAPPDATA%;
+see `deskmate_config_dir()`), overridable via `DESKMATE_CONFIG_FILE`.
+`config.example.toml` is the template; copy it there and fill it in.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 from watchdog.observers.api import BaseObserver
 
+from brain.constants import deskmate_config_dir
 from brain.language import normalize_language
 
 logger = logging.getLogger(__name__)
@@ -100,9 +101,48 @@ class StorageConfig(StrictModel):
     backup_dir: str = ""
 
 
+# config.example.toml's own deliberate placeholders for storage.workspace_dir/
+# deploy_dir ("fill these in yourself"). Deliberately not a StorageConfig
+# model_validator: Settings.model_validate() is also how
+# test_repo_config_example_toml_round_trips (and CI generally) checks that
+# the example file is still *structurally* valid TOML, placeholders and all --
+# conflating that with "are these real values" would make the example file
+# itself fail its own schema. This check belongs only at a real startup,
+# checked explicitly below by check_storage_dirs_are_real().
+_PLACEHOLDER_PATH_MARKER = "/path/to/"
+
+
+def check_storage_dirs_are_real(storage: StorageConfig) -> None:
+    """Refuses to start against config.example.toml's own unedited
+    placeholders. Both install.ps1 and install.sh just copy that file
+    verbatim and print a warning to edit it before running the daemon,
+    which is easy to miss -- left unedited, these are still perfectly
+    valid strings as far as Path() is concerned, so without this check
+    the daemon starts "successfully" and silently bootstraps real state
+    at a nonsense location instead of failing where the mistake actually
+    is. Confirmed live on Windows: the literal string resolves
+    drive-relative to a real `C:\\path\\to\\...`, and the daemon just...
+    runs there, with no model, no real storage, and no hint anything is
+    wrong."""
+    for name, value in (
+        ("workspace_dir", storage.workspace_dir),
+        ("deploy_dir", storage.deploy_dir),
+    ):
+        if _PLACEHOLDER_PATH_MARKER in value.replace("\\", "/"):
+            raise ConfigError(
+                f"storage.{name} is still config.example.toml's own placeholder "
+                f"({value!r}) -- set it to a real path in config.toml before running the daemon."
+            )
+
+
 class LLMLocalConfig(StrictModel):
     base_url: str
     model: str
+    # Most local OpenAI-compatible servers need no key at all; blank (the
+    # default) sends no Authorization header. Set only for a server that
+    # gates itself behind one (e.g. vLLM started with --api-key). Same
+    # "env:VAR_NAME" indirection as LLMCloudConfig.api_key, resolved below.
+    api_key: str = ""
     timeout_s: float = 30.0
     # How many requests the local server really handles at once (brain/capacity.py). One is always the
     # companion's; agents share the rest, so with 1 no agent runs beside the companion.
@@ -122,6 +162,16 @@ class LLMLocalConfig(StrictModel):
     # status page's Thinking tab. Replies get slower -- off by default.
     reasoning: bool = False
     reasoning_extra_tokens: int = Field(default=2048, ge=0, le=32768)
+
+    @model_validator(mode="after")
+    def _resolve_api_key_if_set(self) -> LLMLocalConfig:
+        # Mirrors LLMCloudConfig's/STTRemoteConfig's own fix: only resolve
+        # (and require) a real secret when one is actually configured --
+        # the common blank case must never be able to block the daemon
+        # from starting over an unset "env:..." indirection nobody uses.
+        if self.api_key:
+            self.api_key = _resolve_secret(self.api_key)
+        return self
 
 
 class LLMCloudConfig(StrictModel):
@@ -161,6 +211,7 @@ class ClassifierConfig(StrictModel):
     base_url: str = ""
     model: str = ""
     timeout_s: float = 0.0
+    api_key: str = ""
     extra_body: dict = Field(default_factory=dict)
 
 
@@ -203,6 +254,7 @@ class LLMConfig(StrictModel):
             timeout_s=c.timeout_s
             or self.routing.classification_timeout_s
             or self.local.timeout_s,
+            api_key=c.api_key or self.local.api_key,
             extra_body=c.extra_body or self.local.extra_body,
         )
 
@@ -522,6 +574,12 @@ class LanguageConfig(StrictModel):
 
 
 class PresenceConfig(StrictModel):
+    # The neutral on/off switch (ADR_WINDOWS_PORT.md 2.4): the one most
+    # users and both platforms' installers should set. dbus_service_name is
+    # Linux-only (it names the D-Bus service the KWin script calls into) but
+    # its old meaning of "" == presence off keeps working on every platform,
+    # so an existing Linux config that disabled presence that way still does.
+    enabled: bool = True
     dbus_service_name: str = "org.deskmate.Presence"
     dbus_object_path: str = "/org/deskmate/Presence"
     # Avatar footprint in px. Used by the daemon for corner placement AND sent
@@ -541,10 +599,28 @@ class PresenceConfig(StrictModel):
     # Minimum gap between greetings, so a quick lock/unlock isn't greeted twice.
     greet_cooldown_s: int = Field(default=1800, ge=0)
 
+    @property
+    def active(self) -> bool:
+        """`enabled` is the neutral switch; an old config's
+        `dbus_service_name = ""` is still honored as "off" too, on either
+        platform, since that was the only switch before this field existed."""
+        return self.enabled and self.dbus_service_name != ""
+
+
+def _default_toggle_interaction() -> str:
+    # Meta+Alt+D/M (below) are already Windows' and the Game Bar's own
+    # shortcuts there (ADR_WINDOWS_PORT.md 2.3) -- Ctrl+Alt+D/M instead,
+    # still overridable via [shortcuts] like any other platform's default.
+    return "Ctrl+Alt+D" if os.name == "nt" else "Meta+Alt+D"
+
+
+def _default_push_to_talk() -> str:
+    return "Ctrl+Alt+M" if os.name == "nt" else "Meta+Alt+M"
+
 
 class ShortcutsConfig(StrictModel):
-    toggle_interaction: str = "Meta+Alt+D"
-    push_to_talk: str = "Meta+Alt+M"
+    toggle_interaction: str = Field(default_factory=_default_toggle_interaction)
+    push_to_talk: str = Field(default_factory=_default_push_to_talk)
     push_to_talk_mode: Literal["hold", "toggle"] = "hold"
 
 
@@ -646,6 +722,15 @@ class SkillsConfig(StrictModel):
     find_programs: bool = True
     # More folders to look in, besides the user's PATH. Absolute paths.
     program_dirs: list[str] = Field(default_factory=list)
+    # Windows only (docs/ADR_WINDOWS_PORT.md §2.5, "WSL2 for Linux skills,
+    # optional, phase 9): never required, and never used until set here, from
+    # the Admin app -- deskmate does not install WSL2 itself. Off by default,
+    # and still blocked even when on if WSL2 or the Linux sandbox inside it
+    # turns out not to be ready (brain/skills/sandbox_wsl2.py's own check).
+    wsl2_allowed: bool = False
+    # Blank = WSL's own default distribution. Set when the user's default is
+    # not the one with the Linux sandbox's own requirements (bwrap) installed.
+    wsl2_distribution: str = ""
 
     def file_audit_for(self, skill: str | None) -> FileAudit:
         """The level for a run of `skill`; None (no skill) gets the general one."""
@@ -835,6 +920,7 @@ class Settings(StrictModel):
         )
 
     def ensure_dirs(self) -> None:
+        check_storage_dirs_are_real(self.storage)
         for d in (
             self.workspace_dir,
             self.deploy_dir,
@@ -855,10 +941,7 @@ def _default_config_path() -> Path:
     env_path = os.environ.get("DESKMATE_CONFIG_FILE")
     if env_path:
         return Path(env_path)
-    xdg_config_home = os.environ.get(
-        "XDG_CONFIG_HOME", str(Path.home() / ".config")
-    )
-    return Path(xdg_config_home) / "deskmate" / "config.toml"
+    return deskmate_config_dir() / "config.toml"
 
 
 def load_service_environment() -> list[str]:
@@ -867,9 +950,10 @@ def load_service_environment() -> list[str]:
     EnvironmentFile), so that a config with `env:` references validates in a
     plain shell too. Variables already set win. Returns the names added; the
     services never call this, systemd does the same for them."""
-    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     try:
-        lines = (Path(config_home) / "deskmate" / "status.env").read_text()
+        lines = (deskmate_config_dir() / "status.env").read_text(
+            encoding="utf-8"
+        )
     except OSError:
         return []
     added = []

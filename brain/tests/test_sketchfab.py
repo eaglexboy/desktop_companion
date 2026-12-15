@@ -5,7 +5,6 @@ blender/sketchfab_convert.py run on a small model made to look like a Sketchfab 
 from __future__ import annotations
 
 import json
-import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -14,9 +13,10 @@ import pytest
 
 from blender import sketchfab
 from brain.appearance import models
+from brain.appearance.blender_locate import find_blender
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BLENDER = shutil.which("blender")
+BLENDER = find_blender("blender")
 
 
 # --- the rules --------------------------------------------------------------------------------

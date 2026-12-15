@@ -178,7 +178,12 @@ def test_a_hub_preview_shows_each_skill_and_installs_disabled_with_its_version(
     tmp_path,
 ):
     dest = tmp_path / "skills"
-    importer = SkillImporter(lambda: dest, hub=ClawHub(Fake()))
+    importer = SkillImporter(
+        lambda: dest,
+        hub=ClawHub(Fake()),
+        available=lambda: True,
+        wsl2_allowed=lambda: False,
+    )
     try:
         found = importer.preview_hub(
             "clawhub", ["byungkyu/firecrawl-api", "bad ref"]
@@ -207,7 +212,12 @@ def test_a_hub_preview_shows_each_skill_and_installs_disabled_with_its_version(
 def test_a_hub_preview_with_nothing_fetched_or_an_unknown_hub_is_refused(
     tmp_path,
 ):
-    importer = SkillImporter(lambda: tmp_path, hub=ClawHub(Fake()))
+    importer = SkillImporter(
+        lambda: tmp_path,
+        hub=ClawHub(Fake()),
+        available=lambda: True,
+        wsl2_allowed=lambda: False,
+    )
     with pytest.raises(ImportRefused):
         importer.preview_hub("clawhub", ["no-slash"])
     with pytest.raises(ImportRefused, match="unknown hub"):

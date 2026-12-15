@@ -493,7 +493,7 @@ def _legacy_pose_sidecar(model_path: Path) -> dict:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         rolls = data.get("roll_bones", {})
         if not isinstance(rolls, dict) or not all(
             isinstance(v, (int, float)) for v in rolls.values()

@@ -25,15 +25,16 @@ from typing import Any
 
 import pytest
 
+from brain.appearance.blender_locate import find_blender
 from brain.tests.example_packs import install_example_packs
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 GENERATOR = REPO_ROOT / "blender" / "generator.py"
 SAMPLE_LOOK = REPO_ROOT / "examples" / "sample_look.json"
 
-BLENDER_BIN = shutil.which("blender") or "blender"
+BLENDER_BIN = find_blender("blender") or "blender"
 pytestmark = pytest.mark.skipif(
-    shutil.which("blender") is None, reason="blender binary not found on PATH"
+    find_blender("blender") is None, reason="blender binary not found"
 )
 
 
@@ -72,7 +73,9 @@ def _compile(
         "--deploy-dir",
         str(deploy_dir),
     )
-    build_json = json.loads(out_path.with_suffix(".build.json").read_text())
+    build_json = json.loads(
+        out_path.with_suffix(".build.json").read_text(encoding="utf-8")
+    )
     return result, out_path, build_json
 
 
@@ -850,7 +853,7 @@ def test_inspection_cli(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "DESKMATE_BUILD_OK" in result.stdout
-    payload = json.loads(inspect_out.read_text())
+    payload = json.loads(inspect_out.read_text(encoding="utf-8"))
     assert payload["tier"] == "tier_1_custom"
     assert payload["has_face"] is True
     assert set(payload["viseme_shape_keys"]) == {
@@ -1017,7 +1020,9 @@ def test_budget_enforcement(tmp_path, monkeypatch):
     )
     assert "DESKMATE_BUILD_FAIL budget_exceeded" in result.stdout
     assert result.returncode == 1
-    build_json = json.loads(out_path.with_suffix(".build.json").read_text())
+    build_json = json.loads(
+        out_path.with_suffix(".build.json").read_text(encoding="utf-8")
+    )
     assert build_json["status"] == "fail"
     assert not out_path.is_file()  # export_glb never ran
 
@@ -1055,7 +1060,7 @@ def test_inspect_reports_which_bone_carries_each_socket(tmp_path):
     out = tmp_path / "caps.json"
     result = _run_generator("--inspect", str(source), "--out", str(out))
     assert result.returncode == 0, result.stderr
-    caps = json.loads(out.read_text())
+    caps = json.loads(out.read_text(encoding="utf-8"))
     assert (
         caps["socket_bones"]["socket_head_top"] == "head"
         and caps["socket_bones"]["socket_chest"] == "spine"
@@ -1293,7 +1298,7 @@ def test_face_landmarks_mode_finds_the_eyes_and_puts_the_mouth_below_them(
     out = tmp_path / "face.json"
     result = _run_generator("--face-landmarks", str(source), "--out", str(out))
     assert result.returncode == 0, result.stderr
-    face = json.loads(out.read_text())
+    face = json.loads(out.read_text(encoding="utf-8"))
     assert (
         face["eye_l"]["x"] < face["eye_r"]["x"]
     )  # the same left/right convention as a hand-made sidecar
@@ -1357,7 +1362,7 @@ def test_glasses_on_an_installed_body_are_centred_on_its_eyes_and_sized_by_their
         ).returncode
         == 0
     )
-    eyes = json.loads(face.read_text())
+    eyes = json.loads(face.read_text(encoding="utf-8"))
 
     spec = _minimal_spec(
         base_template="custom:robot", accessories={"socket_eyes": "glasses"}

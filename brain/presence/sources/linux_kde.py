@@ -46,8 +46,6 @@ import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from enum import StrEnum
 
 from jeepney import (
     DBusAddress,
@@ -61,8 +59,14 @@ from jeepney.io.asyncio import Proxy, open_dbus_router
 from jeepney.wrappers import Properties
 
 from brain.presence.placement import Rect, ScreenInfo, WindowState
+from brain.presence.state_machine import (
+    PresenceSignals,
+    PresenceState,
+    PresenceStateMachine,
+    TransitionCallback,
+)
 
-logger = logging.getLogger("deskmate.presence.desktop_bridge")
+logger = logging.getLogger("deskmate.presence.linux_kde")
 
 UpdateCallback = Callable[
     [WindowState | None, list[ScreenInfo]], Awaitable[None]
@@ -89,80 +93,6 @@ _LOGIN1_SESSION_IFACE = "org.freedesktop.login1.Session"
 # idle_after_s -- there's no other event that fires exactly at that
 # boundary, so something has to poll for it.
 _IDLE_TICK_S = 5.0
-
-
-# --- pure state machine (no D-Bus, no I/O) -----------------------------------
-
-
-class PresenceState(StrEnum):
-    ACTIVE = "User_Active"
-    IDLE = "User_Idle"
-    AWAY = "User_Away"
-
-
-@dataclass(frozen=True)
-class PresenceSignals:
-    screensaver_active: bool
-    locked_hint: bool
-    idle_hint: bool
-    seconds_since_activity: float
-
-
-TransitionCallback = Callable[[PresenceState, PresenceState], Awaitable[None]]
-
-
-class PresenceStateMachine:
-    """Folds (screensaver_active, locked_hint, idle_hint,
-    seconds_since_activity) into one of three states:
-
-    * User_Away: screensaver active, session locked, or "display sleeping"
-      -- the last of which has no separate signal of its own, so login1's
-      own IdleHint (its documented meaning is session-controller-managed
-      idle, typically tied to triggering a screen/suspend action) is used
-      as that proxy rather than inventing a fourth input.
-    * User_Idle: none of the above, but no window/pointer-change activity
-      for > idle_after_s.
-    * User_Active: otherwise.
-
-    Pure and D-Bus-free so the full transition table is unit-testable
-    without touching any bus.
-    """
-
-    def __init__(
-        self,
-        idle_after_s: float,
-        on_transition: TransitionCallback | None = None,
-    ) -> None:
-        self._idle_after_s = idle_after_s
-        self._on_transition = on_transition
-        self._state = PresenceState.ACTIVE
-
-    @property
-    def state(self) -> PresenceState:
-        return self._state
-
-    def _compute(self, signals: PresenceSignals) -> PresenceState:
-        if (
-            signals.screensaver_active
-            or signals.locked_hint
-            or signals.idle_hint
-        ):
-            return PresenceState.AWAY
-        if signals.seconds_since_activity > self._idle_after_s:
-            return PresenceState.IDLE
-        return PresenceState.ACTIVE
-
-    async def update(self, signals: PresenceSignals) -> PresenceState:
-        new_state = self._compute(signals)
-        if new_state != self._state:
-            old_state = self._state
-            self._state = new_state
-            if self._on_transition is not None:
-                await self._on_transition(old_state, new_state)
-        return self._state
-
-
-# --- KWin telemetry parsing ---------------------------------------------
 
 
 def _parse_rect(d: dict) -> Rect:
@@ -194,7 +124,7 @@ def _parse_payload(raw: str) -> tuple[WindowState | None, list[ScreenInfo]]:
     return window, screens
 
 
-class DesktopPresenceBridge:
+class LinuxKdeDesktopSource:
     """Owns all three D-Bus connections for the daemon's lifetime. Await
     `run()` as a background task; it runs until cancelled. The KWin
     telemetry server is the one connection this class requires to work at

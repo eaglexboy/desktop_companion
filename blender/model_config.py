@@ -387,7 +387,7 @@ def load(model_file: Path) -> tuple[dict, list[str]]:
     try:
         if path.stat().st_size > MAX_BYTES:
             return empty(), [f"{path.name}: too large, ignored"]
-        doc = json.loads(path.read_text())
+        doc = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return empty(), []
     except (OSError, ValueError) as err:
@@ -435,7 +435,7 @@ def pose(model_file: Path) -> dict:
     by key. Neither file is changed."""
     merged: dict = {}
     try:
-        old = json.loads(pose_sidecar_path(model_file).read_text())
+        old = json.loads(pose_sidecar_path(model_file).read_text(encoding="utf-8"))
         if isinstance(old, dict):
             merged.update(old)
     except (OSError, ValueError):

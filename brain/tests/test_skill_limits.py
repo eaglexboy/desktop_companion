@@ -324,11 +324,21 @@ async def test_a_real_run_is_inside_the_slice_with_its_limits(real):
         await asyncio.sleep(0.5)
         slice_dir = groups._dir
         assert slice_dir is not None
-        assert (slice_dir / "memory.high").read_text().strip() != "max"
-        assert (slice_dir / "memory.swap.max").read_text().strip() == "0"
-        assert (slice_dir / "cpu.weight").read_text().strip() == "20"
-        assert (slice_dir / "cpu.max").read_text().split()[0] != "max"
-        assert (slice_dir / "pids.max").read_text().strip() != "max"
+        assert (slice_dir / "memory.high").read_text(
+            encoding="utf-8"
+        ).strip() != "max"
+        assert (slice_dir / "memory.swap.max").read_text(
+            encoding="utf-8"
+        ).strip() == "0"
+        assert (slice_dir / "cpu.weight").read_text(
+            encoding="utf-8"
+        ).strip() == "20"
+        assert (slice_dir / "cpu.max").read_text(encoding="utf-8").split()[
+            0
+        ] != "max"
+        assert (slice_dir / "pids.max").read_text(
+            encoding="utf-8"
+        ).strip() != "max"
         assert (await task).ok
 
 

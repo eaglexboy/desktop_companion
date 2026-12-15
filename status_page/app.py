@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
@@ -43,7 +44,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 
-from brain import auth, config_editor
+from brain import auth, config_editor, llm_setup
 from brain.appearance.models import animation_matrix
 from brain.appearance.viewer_files import (
     accessory_file,
@@ -54,7 +55,7 @@ from brain.appearance.viewer_files import (
 )
 from brain.config import Settings, _default_config_path, get_settings
 from brain.language import is_rtl
-from status_page import resources
+from status_page import resources, resources_setup
 
 logger = logging.getLogger("deskmate.status")
 
@@ -153,6 +154,8 @@ WRITE_PREFIXES = (
     "/api/skill-settings",
     "/api/agent-tasks/",
     "/api/agent-plans/",
+    "/api/llm-setup/",
+    "/api/resources-setup/",
 )
 # A cross-origin page cannot set this header without a CORS preflight, which this app never answers.
 WRITE_HEADER = "x-deskmate-admin"
@@ -275,7 +278,48 @@ async def _run(*args: str, timeout: float = 3.0) -> tuple[int, str]:
         return -1, str(exc)
 
 
+def _ps_quote(value: str) -> str:
+    """Embeds `value` in a single-quoted PowerShell string literal."""
+    return value.replace("'", "''")
+
+
+async def _run_ps(command: str, timeout: float = 3.0) -> tuple[int, str]:
+    return await _run(
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        command,
+        timeout=timeout,
+    )
+
+
+async def _task_state(task: str) -> str:
+    """ "Running", "Ready", "Disabled", ... (a real PowerShell enum name, so
+    unlike schtasks.exe's table output this isn't locale-dependent text) --
+    empty if the task doesn't exist or Task Scheduler can't be reached."""
+    _, out = await _run_ps(
+        f"(Get-ScheduledTask -TaskName '{_ps_quote(task)}' "
+        "-ErrorAction SilentlyContinue).State"
+    )
+    return out.strip()
+
+
 async def _unit_state(unit: str) -> dict:
+    if os.name == "nt":
+        state = await _task_state(unit)
+        return {
+            "unit": unit,
+            "active": (
+                "active" if state == "Running" else (state or "not found")
+            ),
+            # Task Scheduler exposes neither a managed task's PID nor a
+            # restart counter the way systemd's MainPID/NRestarts do; the
+            # overview page only reads .active and treats a falsy .restarts
+            # as "don't show a count" (status_page/static/js/overview.js).
+            "pid": 0,
+            "restarts": 0,
+        }
     _, active = await _run(
         "systemctl", "--user", "is-active", f"{unit}.service"
     )
@@ -459,6 +503,29 @@ async def _backup_state(settings: Settings) -> dict:
             out["last_ts"] = snapshot.stat().st_mtime
         except OSError:
             pass
+    if os.name == "nt":
+        # A daily task sits in "Ready" (armed, waiting for its next trigger)
+        # between runs -- that is the Windows equivalent of a systemd timer's
+        # own "active" (armed), not "Running" (the backup script executing
+        # right now, true only for the few seconds it takes to run).
+        state = await _task_state("deskmate-backup")
+        out["timer"] = (
+            "active"
+            if state in ("Ready", "Running", "Queued")
+            else (state or "not found")
+        )
+        _, next_run = await _run_ps(
+            "$i = Get-ScheduledTaskInfo -TaskName 'deskmate-backup' "
+            "-ErrorAction SilentlyContinue; "
+            "if ($i -and $i.NextRunTime) { "
+            "[long]($i.NextRunTime.ToUniversalTime() - "
+            "[datetime]'1970-01-01').TotalSeconds }"
+        )
+        next_run = next_run.strip()
+        if next_run.lstrip("-").isdigit() and int(next_run) > 0:
+            out["next"] = float(next_run)
+        out["stale_after_s"] = BACKUP_STALE_AFTER_S
+        return out
     _, active = await _run(
         "systemctl", "--user", "is-active", "deskmate-backup.timer"
     )
@@ -560,22 +627,45 @@ async def _resource_system(settings: Settings) -> dict:
 # --- logs ------------------------------------------------------------------------
 
 
+def _tail_argv(path: str) -> list[str]:
+    if os.name == "nt":
+        return [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f"Get-Content -Path '{_ps_quote(path)}' -Tail "
+            f"{LOG_BACKLOG_LINES} -Wait -ErrorAction SilentlyContinue",
+        ]
+    return ["tail", "-F", "-n", str(LOG_BACKLOG_LINES), path]
+
+
 def _log_sources(settings: Settings) -> dict[str, list[str]]:
     """name -> argv. Fixed by config: the client only ever names a source,
-    never a path or a command."""
+    never a path or a command. On Windows there is no journal a service
+    manager fills in (Task Scheduler does not capture a task's output), so
+    every unit's log is its own rotating file instead -- the same file
+    brain/logsetup.py's configure_logging(name) writes."""
     sources: dict[str, list[str]] = {}
-    for unit in settings.status.units:
-        sources[unit.removeprefix("deskmate-")] = [
-            "journalctl",
-            "--user",
-            "-u",
-            f"{unit}.service",
-            "-o",
-            "short-iso",
-            "--no-pager",
-        ]
+    if os.name == "nt":
+        from brain.logsetup import log_path
+
+        for unit in settings.status.units:
+            name = unit.removeprefix("deskmate-")
+            sources[name] = _tail_argv(str(log_path(name)))
+    else:
+        for unit in settings.status.units:
+            sources[unit.removeprefix("deskmate-")] = [
+                "journalctl",
+                "--user",
+                "-u",
+                f"{unit}.service",
+                "-o",
+                "short-iso",
+                "--no-pager",
+            ]
     for name, path in settings.status.extra_logs.items():
-        sources[name] = ["tail", "-F", "-n", str(LOG_BACKLOG_LINES), path]
+        sources[name] = _tail_argv(path)
     return sources
 
 
@@ -687,7 +777,7 @@ def _looks(settings: Settings) -> dict:
     exists. Read straight from manifest.json; nothing here can change it."""
     path = settings.deploy_dir / "manifest.json"
     try:
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"current": None, "locked": False, "looks": []}
     looks = []
@@ -862,7 +952,7 @@ async def build_options_route() -> JSONResponse:
 def _look_spec(settings: Settings, version: int | None) -> dict | None:
     try:
         manifest = json.loads(
-            (settings.deploy_dir / "manifest.json").read_text()
+            (settings.deploy_dir / "manifest.json").read_text(encoding="utf-8")
         )
     except (OSError, ValueError):
         return None
@@ -1183,6 +1273,7 @@ async def agent_plan_cancel(plan_id: str) -> JSONResponse:
 # own config watcher picks the new file up. Secrets are never returned.
 
 BRAIN_UNIT = "deskmate-brain.service"
+BRAIN_TASK = "deskmate-brain"  # Windows Task Scheduler task name (no suffix)
 
 
 def _config_path() -> Path:
@@ -1227,13 +1318,139 @@ async def config_restore() -> dict:
         raise _config_error(exc) from None
 
 
+# --- first-run LLM setup (brain/llm_setup.py) --------------------------------------------------
+# A guided, narrower counterpart to the settings page above: the one place allowed to accept a
+# real local-server or cloud key from the browser, since config_editor.py deliberately keeps
+# every secret-named field out of its own generic patch mechanism (see its own docstring).
+
+
+@app.get("/api/llm-setup/status")
+async def llm_setup_status() -> dict:
+    return {"needs_setup": llm_setup.needs_setup(_settings())}
+
+
+@app.post("/api/llm-setup/test", dependencies=[Depends(_write_guard)])
+async def llm_setup_test(request: Request) -> dict:
+    """Builds the real client and sends one throwaway request; saves nothing."""
+    body = await _json_body(request)
+    mode = body.get("mode")
+    if mode == "local":
+        return await llm_setup.test_local(
+            base_url=str(body.get("base_url", "")),
+            model=str(body.get("model", "")),
+            api_key=str(body.get("api_key", "")),
+        )
+    if mode == "cloud":
+        return await llm_setup.test_cloud(
+            provider_type=str(body.get("provider_type", "")),
+            base_url=str(body.get("base_url", "")),
+            model=str(body.get("model", "")),
+            api_key=str(body.get("api_key", "")),
+        )
+    raise HTTPException(400, "mode must be 'local' or 'cloud'")
+
+
+@app.put("/api/llm-setup/save", dependencies=[Depends(_write_guard)])
+async def llm_setup_save(request: Request) -> dict:
+    body = await _json_body(request)
+    mode, base = body.get("mode"), body.get("hash")
+    if not isinstance(base, str):
+        raise HTTPException(400, "hash is needed")
+    try:
+        if mode == "local":
+            return await asyncio.to_thread(
+                llm_setup.save_local,
+                _config_path(),
+                base,
+                base_url=str(body.get("base_url", "")),
+                model=str(body.get("model", "")),
+                api_key=str(body.get("api_key", "")),
+            )
+        if mode == "cloud":
+            return await asyncio.to_thread(
+                llm_setup.save_cloud,
+                _config_path(),
+                base,
+                name=str(body.get("name", "")),
+                provider_type=str(body.get("provider_type", "")),
+                base_url=str(body.get("base_url", "")),
+                model=str(body.get("model", "")),
+                api_key=str(body.get("api_key", "")),
+            )
+    except config_editor.ConfigEditError as exc:
+        raise _config_error(exc) from None
+    raise HTTPException(400, "mode must be 'local' or 'cloud'")
+
+
+# --- sidecar setup (status_page/resources_setup.py) -----------------------------------------------
+# A guided counterpart to the Settings page for the one thing its generic editor cannot do: adding
+# a brand-new [status.resources.sources.<name>] or retiring one. Once a source exists, the Settings
+# page already edits its url/token/timeout_s (brain/config_editor.py expands the dict into groups).
+
+_RESOURCE_SOURCE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+@app.post("/api/resources-setup/test", dependencies=[Depends(_write_guard)])
+async def resources_setup_test(request: Request) -> dict:
+    """One real GET /samples against the candidate; saves nothing."""
+    body = await _json_body(request)
+    return await resources_setup.test_source(
+        url=str(body.get("url", "")),
+        token=str(body.get("token", "")),
+        timeout_s=float(body.get("timeout_s") or 5.0),
+    )
+
+
+@app.put("/api/resources-setup/save", dependencies=[Depends(_write_guard)])
+async def resources_setup_save(request: Request) -> dict:
+    body = await _json_body(request)
+    base = body.get("hash")
+    if not isinstance(base, str):
+        raise HTTPException(400, "hash is needed")
+    try:
+        return await asyncio.to_thread(
+            resources_setup.save_source,
+            _config_path(),
+            base,
+            name=str(body.get("name", "")),
+            url=str(body.get("url", "")),
+            token=str(body.get("token", "")),
+            timeout_s=float(body.get("timeout_s") or 5.0),
+        )
+    except config_editor.ConfigEditError as exc:
+        raise _config_error(exc) from None
+
+
+@app.delete("/api/resources-setup/{name}", dependencies=[Depends(_write_guard)])
+async def resources_setup_remove(name: str, config_hash: str) -> dict:
+    if not _RESOURCE_SOURCE_NAME.match(name):
+        raise HTTPException(404, "no such source")
+    try:
+        return await asyncio.to_thread(
+            resources_setup.remove_source,
+            _config_path(),
+            config_hash,
+            name=name,
+        )
+    except config_editor.ConfigEditError as exc:
+        raise _config_error(exc) from None
+
+
 @app.post("/api/config/restart-brain", dependencies=[Depends(_write_guard)])
 async def config_restart_brain() -> dict:
     """Restarts the brain so settings read at startup apply. The unit is fixed, nothing from the
     request reaches the command."""
-    code, out = await _run(
-        "systemctl", "--user", "restart", BRAIN_UNIT, timeout=60.0
-    )
+    if os.name == "nt":
+        code, out = await _run_ps(
+            f"Stop-ScheduledTask -TaskName '{BRAIN_TASK}' -ErrorAction SilentlyContinue; "
+            "Start-Sleep -Milliseconds 500; "
+            f"Start-ScheduledTask -TaskName '{BRAIN_TASK}'",
+            timeout=60.0,
+        )
+    else:
+        code, out = await _run(
+            "systemctl", "--user", "restart", BRAIN_UNIT, timeout=60.0
+        )
     if code != 0:
         raise HTTPException(500, f"the brain did not restart: {out or code}")
     return {"restarted": True}
@@ -1656,7 +1873,7 @@ class _RevalidatingStaticFiles(StaticFiles):
 
 
 def _login_page(error: str = "", status_code: int = 200) -> HTMLResponse:
-    page = (STATIC_DIR / "login.html").read_text()
+    page = (STATIC_DIR / "login.html").read_text(encoding="utf-8")
     if error:
         page = page.replace("<!-- error -->", f'<p role="alert">{error}</p>')
     return HTMLResponse(page, status_code=status_code, headers=NO_CACHE)
@@ -1699,7 +1916,8 @@ async def login(request: Request) -> Response:
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
     return HTMLResponse(
-        (STATIC_DIR / "index.html").read_text(), headers=NO_CACHE
+        (STATIC_DIR / "index.html").read_text(encoding="utf-8"),
+        headers=NO_CACHE,
     )
 
 
@@ -1711,8 +1929,10 @@ app.mount(
 
 
 def main() -> None:
+    from brain.logsetup import configure_logging
+
     settings = _settings()
-    logging.basicConfig(level=logging.INFO)
+    configure_logging("status")
 
     class _Server(uvicorn.Server):
         async def shutdown(self, sockets=None) -> None:

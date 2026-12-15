@@ -54,6 +54,7 @@ include = ["brain*"]
 
 [tool.setuptools.package-data]
 "brain.locales" = ["*.toml"]
+"brain.appearance" = ["catalogs_seed/*.json"]
 
 [tool.ruff]
 line-length = 80

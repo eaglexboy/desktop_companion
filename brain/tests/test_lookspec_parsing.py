@@ -114,7 +114,9 @@ def test_example_look_spec_is_itself_valid():
 def test_repo_sample_look_json_round_trips():
     repo_root = Path(__file__).resolve().parent.parent.parent
     sample = json.loads(
-        (repo_root / "examples" / "sample_look.json").read_text()
+        (repo_root / "examples" / "sample_look.json").read_text(
+            encoding="utf-8"
+        )
     )
     spec = LookSpec.model_validate(sample)
     assert spec.base_template == "primitive_blob"
@@ -141,7 +143,7 @@ def test_ensure_catalogs_seeded_copies_seed_files_once(tmp_path):
     )
     ensure_catalogs_seeded(deploy_dir)
     assert json.loads(
-        (catalogs_dir / "templates_catalog.json").read_text()
+        (catalogs_dir / "templates_catalog.json").read_text(encoding="utf-8")
     ) == {"templates": {"custom_only": {}}}
 
 
@@ -202,7 +204,7 @@ def test_validate_against_catalogs_rejects_unknown_outfit(tmp_path):
     # by shrinking the catalog instead.
     catalogs_dir = deploy_dir / "assets" / "catalogs"
     wardrobe_catalog = json.loads(
-        (catalogs_dir / "wardrobe_catalog.json").read_text()
+        (catalogs_dir / "wardrobe_catalog.json").read_text(encoding="utf-8")
     )
     wardrobe_catalog["outfits"] = ["none"]
     (catalogs_dir / "wardrobe_catalog.json").write_text(
@@ -253,7 +255,9 @@ def test_catalogs_seed_dir_has_both_files_committed():
     assert (CATALOGS_SEED_DIR / "templates_catalog.json").is_file()
     assert (CATALOGS_SEED_DIR / "wardrobe_catalog.json").is_file()
     templates = json.loads(
-        (CATALOGS_SEED_DIR / "templates_catalog.json").read_text()
+        (CATALOGS_SEED_DIR / "templates_catalog.json").read_text(
+            encoding="utf-8"
+        )
     )["templates"]
     assert "primitive_blob" in templates
     assert "primitive_mechanical" in templates

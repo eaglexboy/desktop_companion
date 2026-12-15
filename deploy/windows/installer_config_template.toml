@@ -1,0 +1,161 @@
+# Seeded by setup_deskmate.ps1 into %LOCALAPPDATA%\deskmate\config.toml on
+# first install, with {INSTALL_ROOT} and {LOCALAPPDATA} replaced by real
+# paths. Unlike config.example.toml (committed, generic, never has a real
+# path -- used by developers and the Linux build), this one is written
+# once, for a specific machine, by the installer itself
+# (docs/ADR_WINDOWS_PORT.md section 2.10): it names exactly where this
+# install put its own bundled Python, Rhubarb and Pocket TTS, which
+# config.example.toml cannot know. setup_deskmate.ps1 never overwrites an
+# existing config.toml -- this only ever runs once, on a clean install.
+#
+# llm.local is deliberately left a placeholder: the installer carries no
+# one's address or key (section 2.10). The Admin app's first-run page
+# collects the real one and writes it back before the companion can
+# actually answer anything -- the daemon starts fine without it; only a
+# chat request would fail until then.
+#
+# The two placeholders in [voice.tts.remote] and [status] below (not named
+# here in their own braces -- doing that would make this very comment a
+# third match for setup_deskmate.ps1's own global find-and-replace) are
+# filled in by setup_deskmate.ps1, not here: which languages (if any) of
+# Pocket TTS the person installing chose is an install-time wizard answer,
+# not something this static template can know in advance. An upgrade never
+# re-renders this file at all (this template only ever seeds a config.toml
+# that does not exist yet), so neither placeholder is ever moot there.
+
+[general]
+log_level = "INFO"
+log_to_stdout = true
+
+[server]
+host = "127.0.0.1"
+port = 8765
+allowed_origins = []
+auth_token_file = ""
+tls_cert = ""
+tls_key = ""
+
+[storage]
+# Single-quoted (TOML literal strings): {LOCALAPPDATA} is replaced with a
+# real Windows path full of single backslashes, which a double-quoted TOML
+# basic string would try to interpret as escape sequences (confirmed live:
+# \Users broke tomllib's parser, reading \U as the start of a \UXXXXXXXX
+# unicode escape). A literal string takes a backslash as just a backslash.
+workspace_dir = '{LOCALAPPDATA}\deskmate\workspace'
+deploy_dir = '{LOCALAPPDATA}\deskmate\deploy'
+# Same disk as deploy_dir, so it survives nothing on its own -- a real
+# backup needs a second disk or a network mount. backup_state.ps1 warns
+# (does not fail) every time it runs here; move this once you have one.
+backup_dir = '{LOCALAPPDATA}\deskmate\backup'
+
+[llm.local]
+base_url = "http://REPLACE-ME:0/v1"      # set on the Admin app's first-run page
+model = "REPLACE-ME"
+timeout_s = 30.0
+max_parallel_slots = 1
+lend_companion_slot = true
+context_tokens = 8192
+extra_body = {}
+
+[llm.routing]
+escalation_threshold = "auto"
+classification_timeout_s = 3.0
+
+[llm.routing.classifier]
+base_url = ""
+model = ""
+timeout_s = 5.0
+extra_body = {}
+
+[agents]
+enabled = true
+max_turns = 25
+max_tokens = 200000
+reply_tokens = 3000
+timeout_s = 300.0
+request_timeout_s = 180.0
+backend = "auto"
+max_running = 2
+plans = true
+max_queued = 16
+notify_over_s = 60.0
+plan_max_tasks = 8
+plan_max_turns = 150
+plan_max_tokens = 1200000
+plan_max_chain_s = 1800.0
+plan_timeout_s = 0.0
+
+[skills]
+
+[voice]
+rhubarb_bin = '{INSTALL_ROOT}\tools\rhubarb\rhubarb.exe'
+lipsync_recognizer = "phonetic"
+
+[voice.stt]
+active_backend = "local"
+silence_threshold_ms = 800
+
+[voice.stt.local]
+engine = "faster-whisper"
+model_size = "base.en"
+device = "cpu"
+compute_type = "int8"
+
+[voice.tts]
+active_backend = "{TTS_ACTIVE_BACKEND}"
+voices_dir = '{LOCALAPPDATA}\deskmate\deploy\assets\voices'
+volume = 1.0
+rate = 1.0
+
+[voice.tts.local]
+engine = "piper"
+piper_bin = '{INSTALL_ROOT}\python\Scripts\piper.exe'
+voice_model_path = "default.onnx"
+voice_config_path = "default.onnx.json"
+
+{POCKET_REMOTE_BLOCKS}
+
+[presence]
+dbus_service_name = "org.deskmate.Presence"
+dbus_object_path = "/org/deskmate/Presence"
+avatar_width_px = 240
+avatar_height_px = 240
+show_speech_bubble = true
+margin_px = 24
+display_affinity = "secondary"
+idle_after_s = 600
+greet_on_return = true
+greet_cooldown_s = 1800
+
+[shortcuts]
+# Ctrl, not Meta: Qt's MetaModifier maps straight to Win32 MOD_WIN
+# (overlay/src/shortcut_manager_windows.cpp), so config.example.toml's
+# Linux default ("Meta+Alt+D", meaning the Super key -- rarely claimed
+# under KDE) becomes literal Win+Alt+D here, a hotkey Windows itself
+# already reserves for the taskbar clock flyout. RegisterHotKey fails
+# silently (GetLastError 1409) every time -- confirmed live, a fresh
+# install's overlay never got either shortcut until this changed.
+toggle_interaction = "Ctrl+Alt+D"
+push_to_talk = "Ctrl+Alt+M"
+push_to_talk_mode = "hold"
+
+[personality]
+identity_name = "Deskmate"
+reflection_interval_s = 3600
+mood_decay_interval_s = 60
+mood_half_life_s = 1800
+
+[appearance]
+blender_bin = "blender"
+default_look_spec = "examples/sample_look.json"
+keep_recent_versions = 3
+redesign_cooldown_hours_min = 12
+redesign_cooldown_hours_max = 24
+autonomous_redesign_probability = 0.5
+
+[status]
+host = "127.0.0.1"
+port = 8780
+units = [{STATUS_UNITS}]
+
+[status.resources]

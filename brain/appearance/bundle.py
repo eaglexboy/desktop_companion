@@ -33,6 +33,7 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import ValidationError
 
+from brain.appearance.blender_locate import find_blender
 from brain.appearance.manifest import (
     AssetManifest,
     AssetVersionEntry,
@@ -198,6 +199,14 @@ def _tool_version(command: list[str]) -> str:
         return ""
 
 
+def _blender_version() -> str:
+    """Bare `"blender"` isn't found by name on Windows (find_blender's own
+    docstring has why); without this, exported bundles would always record
+    a blank "blender" provenance field there even with Blender installed."""
+    found = find_blender("blender")
+    return _tool_version([found, "--version"]) if found else ""
+
+
 def _credits_text(files: list[tuple[str, Path]]) -> str:
     lines = ["Credits and licences of the models in this bundle", "=" * 49, ""]
     credited = 0
@@ -205,7 +214,7 @@ def _credits_text(files: list[tuple[str, Path]]) -> str:
         if not rel.endswith(".credits.json"):
             continue
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         credited += 1
@@ -365,7 +374,7 @@ def export_bundle(
                 "format": FORMAT,
                 "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "derived_included": derived,
-                "blender": _tool_version(["blender", "--version"]),
+                "blender": _blender_version(),
                 "revision": _tool_version(
                     [
                         "git",

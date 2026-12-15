@@ -99,7 +99,17 @@ async def sh(
 
 # --- the process runner ---------------------------------------------------------
 
+needs_posix_process_group = pytest.mark.skipif(
+    os.name == "nt",
+    reason=(
+        "needs a POSIX shell and/or brain/process.py's process-group "
+        "SIGKILL, which docs/ADR_WINDOWS_PORT.md 2.7 explicitly leaves "
+        "unported for this release"
+    ),
+)
 
+
+@needs_posix_process_group
 async def test_run_process_reports_exit_status_and_both_streams():
     r = await run_process(
         ["/bin/sh", "-c", "echo out; echo err >&2; exit 3"],
@@ -115,6 +125,7 @@ async def test_run_process_reports_exit_status_and_both_streams():
     )
 
 
+@needs_posix_process_group
 async def test_run_process_caps_output_without_blocking_the_child():
     r = await run_process(
         [
@@ -130,6 +141,7 @@ async def test_run_process_caps_output_without_blocking_the_child():
     assert r.stderr == "done\n" and not r.stderr_truncated
 
 
+@needs_posix_process_group
 async def test_run_process_timeout_kills_the_whole_process_group(tmp_path):
     marker = tmp_path / "survived"
     r = await run_process(
@@ -142,6 +154,7 @@ async def test_run_process_timeout_kills_the_whole_process_group(tmp_path):
     assert not marker.exists()
 
 
+@needs_posix_process_group
 async def test_run_process_cancellation_kills_the_child(tmp_path):
     marker = tmp_path / "survived"
     task = asyncio.create_task(
@@ -200,7 +213,10 @@ def test_grants_must_be_absolute_and_exist(tmp_path):
 
 def test_a_symlink_is_judged_by_where_it_leads(tmp_path):
     link = tmp_path / "innocent"
-    link.symlink_to("/etc")
+    try:
+        link.symlink_to("/etc")
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here without extra rights: {exc}")
     with pytest.raises(SandboxPolicyError):
         check_grant(link)
 
@@ -258,6 +274,24 @@ async def test_without_bwrap_nothing_runs(monkeypatch, runner):
         await runner.run(["/usr/bin/true"])
 
 
+def test_sandbox_available_follows_bwrap(monkeypatch):
+    # Off Windows, where this is the only thing `sandbox_available` checks --
+    # see the Windows case right below, which never looks at `bwrap` at all.
+    monkeypatch.setattr(sandbox.sys, "platform", "linux")
+    monkeypatch.setattr(sandbox.shutil, "which", lambda _: None)
+    assert sandbox.sandbox_available() is False
+    monkeypatch.setattr(sandbox.shutil, "which", lambda _: "/usr/bin/bwrap")
+    assert sandbox.sandbox_available() is True
+
+
+def test_sandbox_available_is_always_true_on_windows(monkeypatch):
+    # AppContainer and Job Objects (sandbox_windows.py) are part of every real
+    # Windows install, unlike `bwrap` -- docs/ADR_WINDOWS_PORT.md §2.5.
+    monkeypatch.setattr(sandbox.sys, "platform", "win32")
+    monkeypatch.setattr(sandbox.shutil, "which", lambda _: None)
+    assert sandbox.sandbox_available() is True
+
+
 # --- trying to get out ----------------------------------------------------------
 
 
@@ -286,7 +320,7 @@ async def test_only_write_grants_are_writable(runner, tmp_path):
         SandboxPolicy(read_paths=(ro,), write_paths=(rw,)),
     )
     assert r.stdout == "hellook\n", r.stderr
-    assert (rw / "out").read_text() == "made\n"
+    assert (rw / "out").read_text(encoding="utf-8") == "made\n"
     assert not (ro / "x").exists()
 
 

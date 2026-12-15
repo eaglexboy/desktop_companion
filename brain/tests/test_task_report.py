@@ -25,7 +25,9 @@ def test_a_fuller_answer_is_saved_and_offered(tmp_path):
         answer="# History\n\nIt began in 1991, when... and much more.",
     )
     assert made.openable and made.path.endswith("answer.md")
-    assert "much more" in (tmp_path / "a" / "answer.md").read_text()
+    assert "much more" in (tmp_path / "a" / "answer.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_an_answer_is_said_whole_and_can_still_be_read(tmp_path):
@@ -44,7 +46,9 @@ def test_an_absurdly_long_summary_is_cut_at_a_sentence_and_kept_whole(
     said = report.said_part(summary)
     assert len(said) <= report.MAX_SAID and said.endswith("sentence.")
     made = report.build(tmp_path / "a", kind="", summary=summary, answer="")
-    assert (tmp_path / "a" / "answer.md").read_text() == summary.strip() + "\n"
+    assert (tmp_path / "a" / "answer.md").read_text(
+        encoding="utf-8"
+    ) == summary.strip() + "\n"
     assert made.openable
 
 

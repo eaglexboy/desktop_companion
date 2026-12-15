@@ -89,7 +89,9 @@ def test_a_profile_round_trips_and_is_found_by_name(tmp_path):
     assert found.display_name == "Mascot"
     assert profiles.find("nobody") is None
     raw = json.loads(
-        (tmp_path / "personalities/mascot/personality.json").read_text()
+        (tmp_path / "personalities/mascot/personality.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert raw["schema"] == 1 and raw["id"] == "mascot"
 
@@ -1880,7 +1882,7 @@ def refitting(rig, monkeypatch):
         lambda path: (set(animations.REQUIRED_BONES), {"Idle_Loop"}),
     )
     monkeypatch.setattr(animations, "wanted_clips", lambda clips: ["Idle_Loop"])
-    monkeypatch.setattr(animations.shutil, "which", lambda name: "/blender")
+    monkeypatch.setattr(animations, "find_blender", lambda name: "/blender")
     broken: set[str] = set()
 
     def retarget(deploy_dir, name, pack):
@@ -1932,7 +1934,7 @@ async def test_a_pack_that_fails_leaves_no_half_file_and_says_why(
 
 
 async def test_animations_need_blender(rig, refitting, monkeypatch):
-    monkeypatch.setattr(animations.shutil, "which", lambda name: None)
+    monkeypatch.setattr(animations, "find_blender", lambda name: None)
     p = _wearing(rig)
     started, why = rig.manager.start_animations(p.id)
     assert not started and "Blender" in why
@@ -1967,6 +1969,36 @@ def test_an_import_is_a_clone_with_the_engines_the_importer_chose(rig):
     path = rig.manager.profiles.voice_sample_path(clone)
     assert path is not None and path.read_bytes() == _wav()
     assert rig.manager.profiles.get(p.id).memory.notes[0].note == "private joke"
+
+
+def test_an_import_warns_when_its_sample_reaches_no_cloning_engine(rig):
+    p = _saved(rig, "Butler")
+    rig.manager.set_voice_sample(p.id, _wav())
+    _, data = rig.manager.export_package(p.id)
+    rig.pool = TTSPool([("r", rig.spy)], None)  # "r" no longer clones
+    rig.manager._tts = rig.pool
+
+    notes: list[str] = []
+    clone = rig.manager.import_package(data, engines=["r"], notes=notes)
+
+    path = rig.manager.profiles.voice_sample_path(clone)
+    assert (
+        path is not None and path.read_bytes() == _wav()
+    )  # still carried over
+    assert any("cloning enabled" in n for n in notes)
+
+
+def test_an_import_does_not_warn_when_no_sample_is_brought(rig):
+    data = _zip({"personality.json": _package_json()})
+    rig.pool = TTSPool(
+        [("r", rig.spy)], None
+    )  # no cloning, but no sample either
+    rig.manager._tts = rig.pool
+
+    notes: list[str] = []
+    rig.manager.import_package(data, engines=["r"], notes=notes)
+
+    assert not any("cloning enabled" in n for n in notes)
 
 
 def test_an_import_can_be_named_and_has_no_voice_when_the_file_has_none(rig):

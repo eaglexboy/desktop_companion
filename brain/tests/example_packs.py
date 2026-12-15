@@ -18,7 +18,7 @@ def example_profiles() -> list[dict]:
         pack_profiles.PACKS_DIR / "quaternius.json",
         *(DATA / f"{n}.json" for n in EXAMPLE_PACKS),
     ]
-    return [json.loads(p.read_text()) for p in paths]
+    return [json.loads(p.read_text(encoding="utf-8")) for p in paths]
 
 
 def install_example_packs(deploy_dir: Path) -> None:

@@ -19,6 +19,7 @@ harmless no-ops for whichever template ignores them, not validation errors.
 from __future__ import annotations
 
 import json
+import random
 import re
 from pathlib import Path
 from typing import Literal
@@ -117,14 +118,14 @@ def load_templates_catalog(catalogs_dir: Path) -> dict:
     path = catalogs_dir / "templates_catalog.json"
     if not path.is_file():
         path = CATALOGS_SEED_DIR / "templates_catalog.json"
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def load_wardrobe_catalog(catalogs_dir: Path) -> dict:
     path = catalogs_dir / "wardrobe_catalog.json"
     if not path.is_file():
         path = CATALOGS_SEED_DIR / "wardrobe_catalog.json"
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def ensure_catalogs_seeded(deploy_dir: Path) -> Path:
@@ -137,7 +138,9 @@ def ensure_catalogs_seeded(deploy_dir: Path) -> Path:
     for name in ("templates_catalog.json", "wardrobe_catalog.json"):
         dest = catalogs_dir / name
         if not dest.is_file():
-            dest.write_text((CATALOGS_SEED_DIR / name).read_text())
+            dest.write_text(
+                (CATALOGS_SEED_DIR / name).read_text(encoding="utf-8")
+            )
     return catalogs_dir
 
 
@@ -160,7 +163,7 @@ def hold_reason(deploy_dir: Path, name: str) -> str | None:
     path = hold_path(deploy_dir, name)
     if not path.is_file():
         return None
-    return path.read_text().strip() or "held"
+    return path.read_text(encoding="utf-8").strip() or "held"
 
 
 def available_custom_templates(deploy_dir: Path) -> list[str]:
@@ -194,7 +197,7 @@ def validate_against_catalogs(look_spec: LookSpec, deploy_dir: Path) -> None:
     if base_template.startswith(GENERATED_PREFIX):
         raise CatalogError(
             f"base_template {base_template!r} uses the reserved {GENERATED_PREFIX!r} prefix, "
-            "which is not available yet (docs/ADR_GENERATED_BODIES.md)"
+            "which is not available yet"
         )
     if base_template.startswith("custom:"):
         custom_name = base_template[len("custom:") :]
@@ -326,6 +329,65 @@ def example_look_spec() -> LookSpec:
             emissive="#7FD1FF",
         ),
         wardrobe=WardrobeSpec(),
+    )
+
+
+def _random_hex_color(rng: random.Random) -> str:
+    return "#{:06X}".format(rng.randrange(0x1000000))
+
+
+def random_look_spec(
+    deploy_dir: Path, rng: random.Random | None = None
+) -> LookSpec:
+    """A LookSpec built from random, but always catalog-valid, choices -- for a fresh
+    install, so there is something to look at and build on before the companion's own
+    reflection cycle or the user ever asks for a specific look (docs/ADR_WINDOWS_PORT.md).
+    Only picks among the catalog's own built-in templates (never `custom:`/`generated:`,
+    which need a model file or capability a fresh install does not have yet)."""
+    from brain.appearance.models import effective_wardrobe_catalog
+
+    rng = rng or random.Random()
+    templates = load_templates_catalog(deploy_dir / "assets" / "catalogs")[
+        "templates"
+    ]
+    base_template = rng.choice(sorted(templates))
+    info = templates[base_template]
+    effective = effective_wardrobe_catalog(deploy_dir, base_template)
+
+    outfit_options = sorted(set(effective["outfits"]) | {"none"})
+    footwear_options = sorted(set(effective["footwear"]) | {"none"})
+    accessories = {}
+    for socket in _SOCKET_NAMES:
+        options = effective["accessories"].get(socket, [])
+        # Leave most sockets empty -- a body wearing every accessory it can is noisier
+        # than a believable first look, not a better demonstration of the feature.
+        if options and rng.random() < 0.3:
+            accessories[socket] = rng.choice(options)
+
+    return LookSpec(
+        base_template=base_template,
+        has_face=bool(info.get("has_face", False)),
+        seed=rng.randrange(1, 2**31),
+        proportions=ProportionsSpec(
+            muscularity=round(rng.uniform(0.0, 1.0), 2),
+            femininity=round(rng.uniform(0.0, 1.0), 2),
+            height=round(rng.uniform(0.5, 1.5), 2),
+            build=round(rng.uniform(0.5, 1.5), 2),
+        ),
+        palette=PaletteSpec(
+            primary=_random_hex_color(rng),
+            secondary=_random_hex_color(rng),
+            accent=_random_hex_color(rng),
+            emissive=_random_hex_color(rng),
+        ),
+        surface_material=rng.choice(
+            ["matte", "metallic", "glossy", "glass", "emissive_circuit"]
+        ),
+        wardrobe=WardrobeSpec(
+            outfit=rng.choice(outfit_options),
+            footwear=rng.choice(footwear_options),
+        ),
+        accessories=AccessoriesSpec.model_validate(accessories),
     )
 
 

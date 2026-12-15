@@ -175,6 +175,7 @@ async def test_nothing_is_left_open_or_running_afterwards():
     assert r.stdout == ""
 
 
+@needs_bwrap
 async def test_without_slirp4netns_a_networked_run_does_not_start(monkeypatch):
     which = shutil.which
     monkeypatch.setattr(

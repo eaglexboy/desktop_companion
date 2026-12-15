@@ -32,11 +32,13 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from brain.constants import MEGABYTE
+from brain.skills import needs_linux
 from brain.skills.agentskills import AgentSkill, SkillParseError, load_skill_dir
 from brain.skills.safety import (
     Finding,
@@ -63,6 +65,7 @@ class ImportResult:
     dangerous_tools: list[str] = field(default_factory=list)
     scripts_installed: bool = False
     messages: list[str] = field(default_factory=list)
+    platform: str = ""  # needs_linux.PlatformNeed.category, once computed
 
 
 def fetch_git(url: str, into: Path, ref: str = "") -> str:
@@ -165,6 +168,7 @@ def install(
     force: bool = False,
     accept_findings: bool = False,
     env_hints: tuple[str, ...] = (),
+    wsl2_allowed: Callable[[], bool] = needs_linux.wsl2_allowed,
 ) -> ImportResult:
     if not _SOURCE_RE.fullmatch(source):
         raise ValueError(f"invalid source label {source!r}")
@@ -201,6 +205,22 @@ def install(
             f"refused: package is larger than {MAX_PACKAGE_BYTES // MEGABYTE} MiB"
         )
         return r
+
+    platform_decision = needs_linux.decide(
+        skill,
+        is_windows=sys.platform == "win32",
+        wsl2_allowed=wsl2_allowed(),
+    )
+    r.platform = platform_decision.need.category
+    if platform_decision.blocked:
+        r.messages.append(f"refused: {platform_decision.reason}")
+        return r
+    if platform_decision.need.category == "unknown":
+        r.messages.append(
+            "warning: may need a Unix shell to run ("
+            + "; ".join(platform_decision.need.evidence)
+            + ")"
+        )
 
     r.findings = scan_skill(skill)
     r.dangerous_tools = dangerous_tools(skill)
@@ -247,11 +267,18 @@ def install(
     return r
 
 
-def inspect_skill(skill_dir: Path, dest_root: Path, *, source: str) -> dict:
+def inspect_skill(
+    skill_dir: Path,
+    dest_root: Path,
+    *,
+    source: str,
+    wsl2_allowed: Callable[[], bool] = needs_linux.wsl2_allowed,
+) -> dict:
     """What `install` would do with one skill, without doing it, for a person
     choosing which to install. `status` is `ok`, `review` (instructions that
     look like prompt injection: installable only if accepted), `installed`
-    (already there: installable only to replace it) or `refused`."""
+    (already there: installable only to replace it), `needs_linux` (blocked
+    here without WSL2: `reason` says what was found) or `refused`."""
     try:
         skill = load_skill_dir(skill_dir)
     except (SkillParseError, OSError, UnicodeDecodeError) as exc:
@@ -272,6 +299,7 @@ def inspect_skill(skill_dir: Path, dest_root: Path, *, source: str) -> dict:
         "findings": [],
         "dangerous_tools": [],
         "tier": "",
+        "platform": "",
     }
     links = find_symlinks(skill_dir)
     if links:
@@ -283,6 +311,21 @@ def inspect_skill(skill_dir: Path, dest_root: Path, *, source: str) -> dict:
             reason=f"the package is larger than {MAX_PACKAGE_BYTES // MEGABYTE} MiB",
         )
         return out
+    platform_decision = needs_linux.decide(
+        skill,
+        is_windows=sys.platform == "win32",
+        wsl2_allowed=wsl2_allowed(),
+    )
+    out["platform"] = platform_decision.need.category
+    if platform_decision.blocked:
+        out.update(status="needs_linux", reason=platform_decision.reason)
+        return out
+    if platform_decision.need.category == "unknown":
+        out["warnings"].append(
+            "may need a Unix shell to run ("
+            + "; ".join(platform_decision.need.evidence)
+            + ")"
+        )
     findings = scan_skill(skill)
     dangerous = dangerous_tools(skill)
     tier = classify(

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from brain.appearance import blender_gen
+from brain.appearance.blender_locate import find_blender
 from brain.appearance.manifest import AssetManifest, load_manifest
 from brain.appearance.spec import LookSpec
 from brain.config import Settings
@@ -54,8 +55,16 @@ async def render_picture(
     returns None on failure, with `label` in the log."""
     target.parent.mkdir(parents=True, exist_ok=True)
     scratch = target.with_suffix(".tmp.png")
+    blender_bin = find_blender(settings.appearance.blender_bin)
+    if blender_bin is None:
+        logger.warning(
+            "thumbnail render for %s failed: blender executable %r was not found",
+            label,
+            settings.appearance.blender_bin,
+        )
+        return None
     args = [
-        settings.appearance.blender_bin,
+        blender_bin,
         "--background",
         "--factory-startup",
         "--python",
@@ -71,6 +80,7 @@ async def render_picture(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             env=blender_gen._clean_blender_env(),
+            **blender_gen._no_window_flags(),
         )
         out, _ = await asyncio.wait_for(
             proc.communicate(), timeout=RENDER_TIMEOUT_S
@@ -98,7 +108,9 @@ async def _rebuild_glb(
     build, but never published)."""
     build_dir.mkdir(parents=True, exist_ok=True)
     spec_path = build_dir / "spec.json"
-    spec_path.write_text(LookSpec.model_validate(look_spec).model_dump_json())
+    spec_path.write_text(
+        LookSpec.model_validate(look_spec).model_dump_json(), encoding="utf-8"
+    )
     out_glb = build_dir / "look.glb"
     await blender_gen._run_blender(settings, spec_path, out_glb, build_dir)
     return out_glb if out_glb.is_file() else None
