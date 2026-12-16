@@ -183,6 +183,11 @@ class TTSPool:
         self._warned_accent = False
         self._cooldown_s = cooldown_s
         self._override: VoiceOverride | None = None
+        self._last_used = time.monotonic()
+
+    def idle_s(self) -> float:
+        """Seconds since the pool last spoke or warmed an engine."""
+        return time.monotonic() - self._last_used
 
     @property
     def is_empty(self) -> bool:
@@ -321,6 +326,7 @@ class TTSPool:
         meaningful for the one engine/model it was chosen for, and must not
         leak to a failover instance running something else."""
         now = time.monotonic()
+        self._last_used = now
         last_error: Exception | None = None
 
         plan = (
@@ -496,6 +502,7 @@ class TTSPool:
         cooldown -- the real request decides whether a remote is down."""
         for entry in self._remote:
             started = time.monotonic()
+            self._last_used = started
             try:
                 await entry.backend.synthesize("Hi.", scratch_wav_path)
                 logger.info(

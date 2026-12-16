@@ -145,6 +145,7 @@ active_backend = "local"                  # "local" or "remote"
 voices_dir = "/path/to/deploy/storage/agent/assets/voices"
 volume = 1.0                              # Companion voice level, 0.0-1.0 (linear). Applied live on save; stacks with the system mixer's volume for the overlay
 rate = 1.0
+keep_warm_s = 180                         # Seconds idle before each remote voice engine gets a throwaway request so it stays warm (0 = off). Skipped while away. Applied live on save
 
 [voice.tts.local]
 engine = "piper"

@@ -808,3 +808,14 @@ async def test_warm_up_pings_remotes_without_cooling_a_failing_one(tmp_path):
     # A failed warm-up is not a verdict on the remote: it is still tried first.
     await pool.synthesize("real", tmp_path / "o.wav")
     assert bad.calls == ["Hi.", "real"] and local.calls == ["real"]
+
+
+async def test_idle_clock_resets_on_speech_and_warm_up(tmp_path):
+    pool = TTSPool([("a", _ScriptedBackend())], _ScriptedBackend())
+    pool._last_used -= 500
+    assert pool.idle_s() >= 500
+    await pool.synthesize("real", tmp_path / "o.wav")
+    assert pool.idle_s() < 5
+    pool._last_used -= 500
+    await pool.warm_up(tmp_path / "w.wav")
+    assert pool.idle_s() < 5

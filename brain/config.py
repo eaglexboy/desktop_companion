@@ -449,6 +449,12 @@ class TTSConfig(StrictModel):
     # reload (brain pushes `config_update`), and in every `welcome`.
     volume: float = Field(default=1.0, ge=0.0, le=1.0)
     rate: float = 1.0
+    # Seconds of silence after which the brain sends each remote speech engine a
+    # throwaway one-word request, so a cloning engine does not go cold between
+    # sentences (the first sentence after a long gap otherwise times out and falls
+    # back to Piper). Skipped while the user is away and while speech is in use.
+    # 0 turns it off. Applied live on config reload.
+    keep_warm_s: int = Field(default=180, ge=0, le=3600)
     local: TTSLocalConfig = Field(default_factory=TTSLocalConfig)
     remote: dict[str, TTSRemoteEntry] = Field(default_factory=dict)
 

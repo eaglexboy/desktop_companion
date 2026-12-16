@@ -51,6 +51,7 @@ from brain.background import (
     _mood_decay_loop,
     _reflection_loop,
     _token_loop,
+    _tts_keep_warm_loop,
 )
 from brain.capacity import InferenceCapacityGovernor, backends_from
 from brain.config import (
@@ -554,6 +555,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_mood_broadcast_loop(state)),
         asyncio.create_task(_gc_loop(state)),
         asyncio.create_task(_token_loop(state)),
+        asyncio.create_task(_tts_keep_warm_loop(state)),
     ]
     if state.desktop_bridge is not None:
         background.append(asyncio.create_task(state.desktop_bridge.run()))
