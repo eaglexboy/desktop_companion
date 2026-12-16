@@ -900,6 +900,7 @@ console.log(JSON.stringify(out));
         [node, str(script)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
         check=False,
     )
@@ -1047,6 +1048,7 @@ def _node(tmp_path, source: str) -> dict:
         [node, str(script)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
         check=False,
     )
@@ -1167,6 +1169,7 @@ def test_the_interface_javascript_passes_the_type_checker():
         [str(tsc), "-p", str(root / "tsconfig.json")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         cwd=root,
         timeout=120,
         check=False,
