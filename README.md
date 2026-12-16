@@ -172,6 +172,7 @@ A source is read once, at startup, so restart the Admin app after adding one how
 
 ## Documentation
 
+* [`docs/user-guide/`](docs/user-guide/README.md) — **start here if you use Deskmate**: talking to the companion, what it can do, and a screenshot tour of every Admin app page.
 * [`docs/SPEC_OVERVIEW.md`](docs/SPEC_OVERVIEW.md) — project summary, architecture, [repository layout](docs/SPEC_OVERVIEW.md#target-repository-layout), [dependencies](docs/SPEC_OVERVIEW.md#dependency-manifest--packaging-pyprojecttoml), and [verification strategy](docs/SPEC_OVERVIEW.md#system-integration--verification-strategy).
 * [`docs/SPEC_BRAIN.md`](docs/SPEC_BRAIN.md) — Brain daemon: [routing](docs/SPEC_BRAIN.md#llm-pool--capability-routing-brainllm_poolpy-brainrouterpy), [personality](docs/SPEC_BRAIN.md#personality--agent-state-engine-brainpersonality), [voice](docs/SPEC_BRAIN.md#voice--speech-pipeline-brainvoice), [presence](docs/SPEC_BRAIN.md#presence--window-placement-brainpresence), [IPC](docs/SPEC_BRAIN.md#ipc-server--security-brainipcserverpy).
 * [`docs/SPEC_BLENDER.md`](docs/SPEC_BLENDER.md) — parametric asset generator: [template resolution](docs/SPEC_BLENDER.md#3-tier-template-resolution-hierarchy), [wardrobe](docs/SPEC_BLENDER.md#build-time-proportions--hybrid-wardrobe-architecture), [animation](docs/SPEC_BLENDER.md#animation-system--capability-matrix), [budgets](docs/SPEC_BLENDER.md#gltf-20-export-specification--budget-enforcement).
