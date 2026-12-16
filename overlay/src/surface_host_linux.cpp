@@ -36,7 +36,7 @@ void SurfaceHost::apply()
     if (!layerWindow)
         return;
     layerWindow->setLayer(LayerShellQt::Window::LayerOverlay);
-    layerWindow->setAnchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft);
+    layerWindow->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) | LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorLeft));
     layerWindow->setExclusiveZone(-1);
     QMargins margins = layerWindow->margins();
     margins.setLeft(qRound(m_marginLeft));

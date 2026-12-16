@@ -172,14 +172,18 @@ class _WNDCLASSEXW(ctypes.Structure):
     ]
 
 
-_WNDPROC = ctypes.WINFUNCTYPE(
+# WINFUNCTYPE exists only on Windows; CFUNCTYPE keeps the module importable
+# elsewhere (the pure-math helpers are unit-tested on every platform).
+_FUNCTYPE = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
+
+_WNDPROC = _FUNCTYPE(
     ctypes.c_longlong,
     wintypes.HWND,
     wintypes.UINT,
     wintypes.WPARAM,
     wintypes.LPARAM,
 )
-_WINEVENTPROC = ctypes.WINFUNCTYPE(
+_WINEVENTPROC = _FUNCTYPE(
     None,
     wintypes.HANDLE,
     wintypes.DWORD,
@@ -189,7 +193,7 @@ _WINEVENTPROC = ctypes.WINFUNCTYPE(
     wintypes.DWORD,
     wintypes.DWORD,
 )
-_MONITORENUMPROC = ctypes.WINFUNCTYPE(
+_MONITORENUMPROC = _FUNCTYPE(
     wintypes.BOOL,
     wintypes.HMONITOR,
     wintypes.HDC,

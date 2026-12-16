@@ -47,17 +47,3 @@ config.toml
 
 # Editor settings
 .vscode/
-agent_state_backup/
-
-# Reference material
-docs/LEARNINGS.md
-docs/IMPLEMENTATION_PLAN.md
-docs/plan/
-docs/SPIKE_OPENJARVIS.md
-
-# Windows port: machine-specific test setup (addresses, voices), local only
-docs/WINDOWS_TEST_SETUP.md
-docs/windows_setup_files/
-
-# Windows port: implementation notes/findings log, not an architecture decision
-docs/WINDOWS_PORT_FINDINGS.md
