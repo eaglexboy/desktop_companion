@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from brain.config import (
     Settings,
 )
 from brain.evolution import AvatarEvolution
+from brain.idle.runner import IdleCompanion
+from brain.idle.store import IdleStore
 from brain.ipc.server import OverlayHub
 from brain.language import TurnLanguage
 from brain.llm_pool import LLMPool
@@ -72,6 +75,9 @@ class AppState:
     )
     tasks: TaskManager  # agents working on tasks (brain/agents/)
     interaction_active: bool = False
+    idle: IdleCompanion | None = None  # what it does on its own (brain/idle/)
+    idle_store: IdleStore | None = None
+    last_activity: float = field(default_factory=time.monotonic)
     # Last window/screen telemetry from the sensing adapter, kept so a
     # (re)connecting overlay can be placed immediately instead of waiting
     # for the next window change.
@@ -92,6 +98,13 @@ class AppState:
     # (language, notice kind) pairs already announced this run.
     language_notices: set[tuple[str, str]] = field(default_factory=set)
     previews: PreviewStore = field(default_factory=PreviewStore)
+
+    def note_activity(self) -> None:
+        """The user did something with the companion: what it was doing on its
+        own stops, and the quiet time starts again."""
+        self.last_activity = time.monotonic()
+        if self.idle is not None:
+            self.idle.stop_for_user()
 
     @property
     def auth_token(self) -> str:

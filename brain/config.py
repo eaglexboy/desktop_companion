@@ -843,6 +843,36 @@ class AgentsConfig(StrictModel):
     )  # the whole plan, likewise; 0 = only the tasks' own limits
 
 
+class IdleConfig(StrictModel):
+    """What the companion may do on its own while nobody is using it (brain/idle/). Off by default.
+
+    It only ever uses skills that are enabled, and only with access the user already allowed, or has approved
+    for idle use. Anything else it would have needed is listed for the user to approve (Admin, Skills) and is
+    refused until then: nobody is there to ask. It never speaks about it unprompted."""
+
+    enabled: bool = False
+    # Quiet time (no chat, voice or interaction mode) before it may start something.
+    min_idle_s: int = Field(default=900, ge=30)
+    # Also require the desktop to be idle or away (presence), not just the companion.
+    require_user_away: bool = True
+    check_interval_s: int = Field(default=60, ge=5)
+    # Minimum gap between two things it starts.
+    cooldown_s: int = Field(default=1800, ge=0)
+    max_runs_per_day: int = Field(default=0, ge=0)  # 0 = no limit
+    # Where its model requests go: "local" (never leaves this machine), "auto" (as [agents] backend) or "cloud".
+    backend: Literal["local", "auto", "cloud"] = "local"
+    # Tokens per rolling 24 hours, estimated like a task's. None = unlimited. 0 = none allowed.
+    local_token_budget_per_day: int | None = Field(default=None, ge=0)
+    cloud_token_budget_per_day: int | None = Field(default=20_000, ge=0)
+    # Limits of one thing it starts, as for a task.
+    max_turns: int = Field(default=15, ge=1, le=100)
+    max_tokens: int = Field(default=60_000, ge=1_000)
+    timeout_s: float = Field(default=600.0, ge=10.0)
+    # It keeps a private log of what it thought and did (never spoken).
+    monologue: bool = True
+    wish_limit: int = Field(default=200, ge=10)  # wishes kept in the list
+
+
 class Settings(StrictModel):
     general: GeneralConfig = Field(default_factory=GeneralConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -856,6 +886,7 @@ class Settings(StrictModel):
     status: StatusConfig = Field(default_factory=StatusConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
+    idle: IdleConfig = Field(default_factory=IdleConfig)
     language: LanguageConfig = Field(default_factory=LanguageConfig)
 
     # --- Derived paths (storage.workspace_dir = ephemeral scratch,

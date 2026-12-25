@@ -85,6 +85,26 @@ plan_max_tokens = 1200000                 # ...this many estimated tokens in all
 plan_max_chain_s = 1800.0                 # ...and its longest chain of dependent tasks may add up to this many seconds (0 = no limit)
 plan_timeout_s = 0.0                      # Time limit of a whole plan, likewise (0 = only each task's own timeout_s applies)
 
+[idle]
+# What the companion does on its own while you are away: it picks something to do with the skills that are
+# enabled, never speaks about it, and stops the moment you come back. It may only use access you already
+# allowed ("Always allow") or approved for idle use; anything else it needed is listed for you to approve
+# (Admin app, Skills) and refused until then.
+enabled = false
+min_idle_s = 900                          # Quiet time (no chat, voice or interaction mode) before it may start something
+require_user_away = true                  # ...and the desktop must be idle or away too
+check_interval_s = 60
+cooldown_s = 1800                         # Minimum gap between two things it starts
+max_runs_per_day = 0                      # 0 = no limit
+backend = "local"                         # "local" (never leaves this machine), "auto" (as [agents] backend) or "cloud"
+# Estimated tokens per rolling 24 hours. Leave local unset for no limit; 0 = none allowed.
+# local_token_budget_per_day = 500000
+cloud_token_budget_per_day = 20000
+max_turns = 15                            # Limits of one thing it starts
+max_tokens = 60000
+timeout_s = 600.0
+monologue = true                          # Keep a private log of what it thought and did (never spoken)
+
 [skills]
 # enabled = true
 # dir = ""                                 # Agent Skills (SKILL.md) install dir; blank = <deploy_dir>/skills

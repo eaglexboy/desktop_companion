@@ -152,6 +152,7 @@ WRITE_PREFIXES = (
     "/api/skill-import",
     "/api/skill-updates",
     "/api/skill-settings",
+    "/api/idle/",
     "/api/agent-tasks/",
     "/api/agent-plans/",
     "/api/llm-setup/",
@@ -1104,6 +1105,35 @@ async def skill_permissions_forget(
     )
     path = f"/api/skills/{skill_id}/permissions"
     return _relay(await _brain("DELETE", f"{path}?{query}" if query else path))
+
+
+# --- the companion's own time: what it refused for want of an approval, for you to approve for idle use ----
+
+
+@app.get("/api/idle")
+async def idle_overview() -> JSONResponse:
+    return _relay(await _brain("GET", "/api/idle"))
+
+
+@app.post("/api/idle/wishes/{wish_id}", dependencies=[Depends(_write_guard)])
+async def idle_decide(wish_id: int, request: Request) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "POST",
+            f"/api/idle/wishes/{wish_id}",
+            await _json_body(request),
+        )
+    )
+
+
+@app.delete("/api/idle/wishes/{wish_id}", dependencies=[Depends(_write_guard)])
+async def idle_forget(wish_id: int) -> JSONResponse:
+    return _relay(await _brain("DELETE", f"/api/idle/wishes/{wish_id}"))
+
+
+@app.post("/api/idle/stop", dependencies=[Depends(_write_guard)])
+async def idle_stop() -> JSONResponse:
+    return _relay(await _brain("POST", "/api/idle/stop"))
 
 
 # --- importing skills from a git address: look first, then install the ones chosen ---------------------

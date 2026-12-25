@@ -662,6 +662,7 @@ async def _handle_chat_text(
     OverlayHub's on_user_text_input callback doesn't distinguish the two,
     deliberately: whether the user typed or spoke, it's the same event)."""
     store = state.store
+    state.note_activity()
     begin_turn()
     # `heard` is a recognizer's own (language, confidence) for spoken input.
     language = state.language.resolve(text, heard or (None, None))
@@ -1154,6 +1155,11 @@ async def _handle_presence_transition(
         and state.tts_pool.has_remote
         else None
     )
+    if (
+        new_state == PresenceState.ACTIVE
+        and state.settings.idle.require_user_away
+    ):
+        state.note_activity()
     had_staged = state.store.get_agent_state("staged_version") is not None
     await state.evolution.on_presence_transition(old_state, new_state)
     still_staged = state.store.get_agent_state("staged_version") is not None

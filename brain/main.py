@@ -63,11 +63,14 @@ from brain.config import (
 )
 from brain.events import bus, emit
 from brain.evolution import AvatarEvolution
+from brain.idle.runner import IdleCompanion, Signals
+from brain.idle.store import APPROVED, DISMISSED, PENDING, IdleStore
 from brain.ipc.server import OverlayHub, welcome_config_subset
 from brain.language import TurnLanguage
 from brain.llm_pool import LLMPool, LocalLLMClient
 from brain.messages import set_gender_source, set_interface_language, ui
 from brain.personality.manager import PersonalityManager
+from brain.personality.mood_label import mood_label
 from brain.personality.profiles import ProfileError
 from brain.personality.reflect import run_reflection
 from brain.personality.state import PersonalityStore
@@ -204,6 +207,8 @@ def build_app_state(settings: Settings | None = None) -> AppState:
     ) -> None:
         state = state_holder["state"]
         state.interaction_active = interaction_state == "active"
+        if state.interaction_active:
+            state.note_activity()
         state.capacity.set_interacting(state.interaction_active)
         await state.tasks.refresh_presence()
 
@@ -343,6 +348,9 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         skill_env=SkillEnvStore(settings.skill_env_path),
         wsl2_allowed=lambda: state_holder["state"].settings.skills.wsl2_allowed,
     )
+    idle_store = IdleStore(
+        settings.personality_db_path, limit=settings.idle.wish_limit
+    )
     tasks = _build_tasks(
         settings,
         state_holder,
@@ -376,6 +384,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         skill_catalog=catalog,
         skill_runtime=runtime,
         tasks=tasks,
+        idle_store=idle_store,
         language=language,
         personalities=PersonalityManager(
             settings,
@@ -389,8 +398,57 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         ),
     )
     state_holder["state"] = state
+    state.idle = _build_idle(state_holder, router, idle_store, tasks)
     router.observe_capacity(state.capacity)
     return state
+
+
+def _build_idle(state_holder, router, idle_store, tasks) -> IdleCompanion:
+    """What the companion does on its own while nobody is using it."""
+
+    def now_state() -> AppState:
+        return state_holder["state"]
+
+    def away() -> bool | None:
+        bridge = now_state().desktop_bridge
+        if bridge is None:
+            return None
+        return bridge.state != PresenceState.ACTIVE
+
+    def persona() -> str:
+        store = now_state().store
+        feeling = mood_label(store.get_mood())
+        traits = sorted(
+            store.get_traits().items(),
+            key=lambda kv: abs(kv[1] - 50),
+            reverse=True,
+        )[:3]
+        said = ", ".join(f"{name} {value:.0f}/100" for name, value in traits)
+        return f"You are feeling {feeling}" + (
+            f"; your strongest traits: {said}." if said else "."
+        )
+
+    def backend_for(choice: str) -> str:
+        preference = (
+            now_state().settings.agents.backend if choice == "auto" else choice
+        )
+        return router.agent_backend(preference)
+
+    return IdleCompanion(
+        idle_store,
+        lambda: now_state().settings,
+        tasks,
+        Signals(
+            quiet_s=lambda: time.monotonic() - now_state().last_activity,
+            away=away,
+            interacting=lambda: now_state().interaction_active,
+            persona=persona,
+            backend_for=backend_for,
+        ),
+        record=lambda event, **fields: AuditLog(
+            now_state().settings.skill_audit_dir
+        ).write(event, **fields),
+    )
 
 
 def _build_tasks(
@@ -556,6 +614,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_gc_loop(state)),
         asyncio.create_task(_token_loop(state)),
         asyncio.create_task(_tts_keep_warm_loop(state)),
+        asyncio.create_task(state.idle.run()),
     ]
     if state.desktop_bridge is not None:
         background.append(asyncio.create_task(state.desktop_bridge.run()))
@@ -1111,6 +1170,80 @@ async def api_cancel_plan(plan_id: str):
     if not _state(app).tasks.cancel_plan(plan_id):
         raise HTTPException(404, "that plan is not running")
     return {"plan_id": plan_id, "cancelled": True}
+
+
+class IdleWishRequest(BaseModel):
+    decision: str  # "approved", "dismissed" or "pending"
+
+
+def _idle(state: AppState) -> tuple[IdleCompanion, IdleStore]:
+    assert state.idle is not None and state.idle_store is not None
+    return state.idle, state.idle_store
+
+
+@app.get("/api/idle")
+async def api_idle():
+    """The companion's own time: whether it is on, what it may spend, what it
+    refused for want of an approval (for the user to approve for next time),
+    and its private log."""
+    state = _state(app)
+    idle, store = _idle(state)
+    cfg = state.settings.idle
+    return {
+        "enabled": cfg.enabled,
+        "backend": cfg.backend,
+        "budget": idle.budget_view(),
+        "running": state.tasks.idle_tasks(),
+        "wishes": [w.view() for w in store.wishes()],
+        "runs": store.runs(20),
+        "thoughts": store.thoughts(30) if cfg.monologue else [],
+    }
+
+
+@app.post("/api/idle/wishes/{wish_id}")
+async def api_idle_wish(wish_id: int, req: IdleWishRequest):
+    """The user's answer to something the companion wanted while alone: allow it
+    for idle use from now on, dismiss it, or put it back. This is not an
+    "always allow" for the user's own requests."""
+    state = _state(app)
+    _, store = _idle(state)
+    status = {
+        "approved": APPROVED,
+        "dismissed": DISMISSED,
+        "pending": PENDING,
+    }.get(req.decision)
+    if status is None:
+        raise HTTPException(
+            422, "decision must be approved, dismissed or pending"
+        )
+    wish = next((w for w in store.wishes() if w.id == wish_id), None)
+    if wish is None:
+        raise HTTPException(404, "no such wish")
+    store.decide(wish_id, status)
+    AuditLog(state.settings.skill_audit_dir).write(
+        "idle.decided",
+        skill=wish.skill_id,
+        tool=wish.tool_name,
+        target=wish.target,
+        decision=status,
+        by="api",
+    )
+    return {"id": wish_id, "status": status}
+
+
+@app.delete("/api/idle/wishes/{wish_id}")
+async def api_idle_forget_wish(wish_id: int):
+    _, store = _idle(_state(app))
+    if not store.forget(wish_id):
+        raise HTTPException(404, "no such wish")
+    return {"id": wish_id, "removed": True}
+
+
+@app.post("/api/idle/stop")
+async def api_idle_stop():
+    """Stops what the companion is doing on its own, now."""
+    idle, _ = _idle(_state(app))
+    return {"stopped": idle.stop_for_user()}
 
 
 @app.post("/api/skills/permissions/test")
