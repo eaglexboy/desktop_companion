@@ -1277,6 +1277,7 @@ def test_nothing_outside_the_writing_pages_can_change_anything(settings):
                     "/api/skill-import",
                     "/api/skill-updates",
                     "/api/skill-settings",
+                    "/api/idle/",
                 )
             ), route.path
     assert (

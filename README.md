@@ -117,6 +117,7 @@ A new instance needs no setup beyond `config.toml` (see `config.example.toml`) b
 * [`docs/ADR_NETWORK_AND_MOBILE_STRATEGY.md`](docs/ADR_NETWORK_AND_MOBILE_STRATEGY.md) — multi-client network and mobile roadmap.
 * [`docs/ADR_AUTONOMOUS_VOICE_SELECTION.md`](docs/ADR_AUTONOMOUS_VOICE_SELECTION.md) — autonomous voice evolution and cloning roadmap.
 * [`docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md`](docs/ADR_SKILLS_AND_AGENT_ORCHESTRATION.md) — skills and sub-agent orchestration (adopts the open Agent Skills standard).
+* [`docs/ADR_IDLE_ACTIVITY.md`](docs/ADR_IDLE_ACTIVITY.md) — what the companion may do by itself while you are away: skills it may use, a wish list of access for you to approve, token budgets.
 * [`docs/ADR_ACTIVE_WINDOW_READING.md`](docs/ADR_ACTIVE_WINDOW_READING.md) — the companion reading the window the user is working in (file, accessibility, then a picture read by a vision model, OCR last), on every platform through small adapters (proposed, not built).
 * [`docs/ADR_MCP_INTEGRATION.md`](docs/ADR_MCP_INTEGRATION.md) — Model Context Protocol client, deferred to V2+.
 * [`docs/ADR_GENERATED_BODIES.md`](docs/ADR_GENERATED_BODIES.md) — model-written Blender body scripts (sandboxed), deferred to V2+.

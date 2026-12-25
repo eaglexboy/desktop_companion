@@ -224,7 +224,7 @@
             and keeps the previous version as <code>config.toml.bak</code>. A setting marked <span
               class="chip">live</span> applies at once; the rest are read at startup. Secrets are never shown or changed
             here.</p>
-          <div data-cfg-page="skills,agents"></div>
+          <div data-cfg-page="skills,agents,idle"></div>
         </section>
       </div>
 
@@ -567,6 +567,24 @@
             <div class="empty">Loading…</div>
           </div>
           <p class="muted" id="permissionsNote" role="status"></p>
+        </section>
+        <section class="wide">
+          <h2>On its own <span class="sp"></span><button type="button" id="idleStop" hidden>Stop now</button></h2>
+          <p class="reasoning-note">What the companion may do by itself while you are away (<code>[idle]</code> in
+            Settings, off by default). It only uses skills that are enabled, and only with access you already
+            allowed or approve here for <b>idle use</b>. Anything else it needed was refused, because nobody could be
+            asked, and is listed below. Approving a line lets that skill have that access when the companion is on its
+            own, and only then; it does not change what you are asked in your own requests. Approval lapses if the
+            skill's files change. It never speaks about this.</p>
+          <p class="muted" id="idleBudget"></p>
+          <div id="idleWishes">
+            <div class="empty">Loading…</div>
+          </div>
+          <details>
+            <summary>Its private log</summary>
+            <div id="idleThoughts" class="muted"></div>
+          </details>
+          <p class="muted" id="idleNote" role="status"></p>
         </section>
         <section class="wide">
           <h2>Import skills</h2>

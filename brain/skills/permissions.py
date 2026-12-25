@@ -295,6 +295,9 @@ def _covers(tool: str, target: str, allowed: Iterable[tuple[str, str]]) -> bool:
     return False
 
 
+covers = _covers  # public name, for brain/idle/
+
+
 def describe(tool: str, target: str, language: str = "en") -> str:
     """One permission in words, as the user is shown it. English unless asked:
     a refusal is also read by the model and listed on the status page."""
@@ -559,6 +562,8 @@ class PermissionBroker:
                         describe(*item, interface_language()) for item in items
                     ),
                     choices=tuple(choices),
+                    items=tuple(items),
+                    version=version,
                 )
             )
             if not answer.allowed:

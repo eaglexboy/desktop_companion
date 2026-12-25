@@ -32,6 +32,7 @@ from brain.agents.store import Task, TaskStore
 from brain.capacity import USER_TASK, InferenceCapacityGovernor
 from brain.config import Settings
 from brain.events import emit
+from brain.idle import gate as idle_gate
 from brain.messages import ui
 from brain.skills.approval import Question
 from brain.skills.permissions import Access, TaskGrant
@@ -66,6 +67,17 @@ Broadcast = Callable[[str, dict], Awaitable[None]]
 
 
 @dataclass(frozen=True)
+class IdleJob:
+    """A task the companion started on its own (brain/idle/): it asks nobody and
+    tells nobody. `gate` answers the questions a user would be asked, `backend`
+    is where its model requests go, and `finished` hears how it ended."""
+
+    gate: Callable[..., object]
+    backend: str
+    finished: Callable[[Task], Awaitable[None]] | None = None
+
+
+@dataclass(frozen=True)
 class _Start:
     """A task that has a row and is about to run, or waits for a place."""
 
@@ -76,6 +88,7 @@ class _Start:
         None  # a plan's tasks share the grant read once for the plan
     )
     language: str = ""  # the one the user asked in
+    idle: IdleJob | None = None
 
 
 class TaskManager:
@@ -116,6 +129,7 @@ class TaskManager:
         self._plan_clocks: dict[str, WorkClock] = {}
         self._planner_of: dict[str, str] = {}  # planner task id -> plan id
         self._showing_busy = False
+        self._idle_jobs: dict[str, IdleJob] = {}  # task id -> an idle task
         self._handed: InferenceCapacityGovernor | None = None
 
     # --- what is going on -------------------------------------------------------
@@ -219,6 +233,10 @@ class TaskManager:
         request: UserRequest | None = None,
         priority: int = USER_TASK,
         skills: tuple[str, ...] = (),
+        idle: IdleJob | None = None,
+        max_turns: int | None = None,
+        max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> Task:
         """Starts a task and returns at once. `request` is the user's own
         message: what it allows (folders, the network) is confirmed with them
@@ -239,30 +257,59 @@ class TaskManager:
         task = self._store.create(
             f"task_{secrets.token_hex(4)}",
             goal,
-            max_turns=cfg.max_turns,
-            max_tokens=cfg.max_tokens,
-            timeout_s=cfg.timeout_s,
+            max_turns=max_turns or cfg.max_turns,
+            max_tokens=max_tokens or cfg.max_tokens,
+            timeout_s=timeout_s or cfg.timeout_s,
             priority=priority,
             skills=skills,
         )
         area = self._area(task)
         emit("agent.start", {"task": task.task_id, "goal": goal})
-        entry = _Start(task, area, request, language=self._language())
+        if idle is not None:
+            self._idle_jobs[task.task_id] = idle
+        entry = _Start(
+            task, area, request, language=self._language(), idle=idle
+        )
         if full:
             self._queue.append(entry)
         else:
             self._launch(entry)
         return task
 
+    def _own(self, tasks_: list[Task]) -> list[Task]:
+        """Without the tasks the companion started on its own: the user has not
+        asked for them and is not told about them."""
+        return [t for t in tasks_ if t.task_id not in self._idle_jobs]
+
     def idle(self) -> bool:
-        """No job is running or waiting."""
-        return not (self.running() or self.queued() or self._runners)
+        """No job the user asked for is running or waiting."""
+        return not (
+            self._own(self.running())
+            or self._own(self.queued())
+            or self._runners
+        )
+
+    def idle_tasks(self) -> list[str]:
+        """The tasks the companion started on its own that are running or waiting."""
+        return [
+            i
+            for i in self._idle_jobs
+            if i in self._running
+            or any(e.task.task_id == i for e in self._queue)
+        ]
+
+    def cancel_idle(self) -> int:
+        """Stops what the companion is doing on its own (the user is back)."""
+        stopped = [i for i in self.idle_tasks() if self.cancel(i)]
+        return len(stopped)
 
     def jobs(self) -> int:
         """Jobs running or waiting, a plan and all its tasks being one: what
         the overlay's one "stop" would stop."""
-        alone = [e.task for e in self._queue]
-        alone += [t for i in self._running if (t := self._store.get(i))]
+        alone = self._own([e.task for e in self._queue])
+        alone += self._own(
+            [t for i in self._running if (t := self._store.get(i))]
+        )
         return len(self._plan_tasks) + sum(not t.plan_id for t in alone)
 
     def progress_now(self) -> dict | None:
@@ -296,8 +343,8 @@ class TaskManager:
     def state_line(self) -> str:
         """What is going on right now, for the companion's prompt: an earlier
         reply in the conversation ("I sent a helper") says nothing about now."""
-        busy = [t.goal for t in self.running()]
-        busy += [t.goal for t in self.queued()]
+        busy = [t.goal for t in self._own(self.running())]
+        busy += [t.goal for t in self._own(self.queued())]
         if not self.idle():
             names = (
                 "; ".join(g[:80] for g in busy[:3]) or "a job split into steps"
@@ -354,7 +401,8 @@ class TaskManager:
                     task_id, status=tasks.CANCELLED, error="cancelled"
                 )
                 self._poke(entry.task)
-                self._tell_dropped(task_id)
+                if self._idle_jobs.pop(task_id, None) is None:
+                    self._tell_dropped(task_id)
                 return True
         running = self._running.get(task_id)
         if running is None:
@@ -411,7 +459,11 @@ class TaskManager:
         """Busy while an agent has work and the companion is not itself in
         conversation (it would be talking, or listening, instead)."""
         busy = (
-            bool(self._running or self._queue or self._plan_tasks)
+            bool(
+                self._own(self.running())
+                or self._own(self.queued())
+                or self._plan_tasks
+            )
             and not self._dialogue_active()
         )
         if busy == self._showing_busy:
@@ -429,11 +481,17 @@ class TaskManager:
             payload = {**payload, "jobs": self.jobs()}
         await self._broadcast(event, payload)
 
+    async def _silent(self, event: str, payload: dict) -> None:
+        """An idle task's progress goes nowhere: nobody asked for it."""
+
     # --- one task ---------------------------------------------------------------------
 
     async def _run(self, start: _Start) -> None:
         task, area, request = start.task, start.area, start.request
         task_id = task.task_id
+        quiet = start.idle
+        if quiet is not None:
+            idle_gate.install(quiet.gate)  # this task's own context only
         self._store.update(task_id, status=tasks.RUNNING)
         await self.refresh_presence()
         error = ""
@@ -444,24 +502,28 @@ class TaskManager:
         ended: report.Report | None = None
         try:
             # at once, so it can be stopped before its first step is done
-            await self._broadcast(
-                PROGRESS,
-                {
-                    "task_id": task_id,
-                    "plan_id": task.plan_id,
-                    "description": "",
-                    "percent": 0,
-                    "step": 0,
-                    "elapsed_s": 0.0,
-                    "jobs": self.jobs(),
-                },
-            )
+            if quiet is None:
+                await self._broadcast(
+                    PROGRESS,
+                    {
+                        "task_id": task_id,
+                        "plan_id": task.plan_id,
+                        "description": "",
+                        "percent": 0,
+                        "step": 0,
+                        "elapsed_s": 0.0,
+                        "jobs": self.jobs(),
+                    },
+                )
             if grant is None and request is not None and self._grant_for:
                 try:
                     grant = await self._grant_for(request)
                 except PermissionError as exc:
                     raise TaskFailed(str(exc)) from exc
-            deps = self._deps(self._report)
+            deps = self._deps(self._report if quiet is None else self._silent)
+            if quiet is not None:
+                # no plans of its own: a plan's tasks would not be its own to stop or keep quiet
+                deps = replace(deps, propose=None)
             if deps.capacity.needs_hand_over():
                 handed = await self._hand_over(task, deps)
                 if handed is None:
@@ -483,7 +545,9 @@ class TaskManager:
                         run = AgentRun(
                             task,
                             deps,
-                            backend=self._backend(),
+                            backend=(
+                                quiet.backend if quiet else self._backend()
+                            ),
                             working_area=area,
                             grant=grant,
                             role=(
@@ -530,6 +594,8 @@ class TaskManager:
             self._running.pop(task_id, None)
             self._give_back(task_id)
             self._pump()
+            if quiet is not None:
+                await self.refresh_presence()
         if planned is not None and planned.handed_off:
             # The plan, not this task, ends it now: the planner stays "running"
             # until the plan has finished, and its end is announced then.
@@ -549,6 +615,15 @@ class TaskManager:
                 report=ended if status == tasks.COMPLETED else None,
                 language=start.language,
             )
+        if quiet is not None:
+            # never announced or spoken: the companion only keeps its own note of it
+            self._idle_jobs.pop(task_id, None)
+            if quiet.finished is not None and finished is not None:
+                try:
+                    await asyncio.shield(quiet.finished(finished))
+                except Exception:
+                    logger.exception("could not note the end of %s", task_id)
+            return
         # Cleanup that must also happen for a cancelled task runs shielded.
         await asyncio.shield(
             self._announce_end(finished, speak=not task.plan_id)
