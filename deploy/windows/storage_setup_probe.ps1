@@ -182,18 +182,59 @@ function Find-DeskmateCandidatePythons {
     # new" -- that changes every time a new Python ships and would need
     # updating forever -- Install-DeskmateVenv just tries each candidate
     # in turn and keeps the first one that actually gets through pip.
+    #
+    # The `py` launcher is optional (a python.org install can leave it out,
+    # and the one this project provisions for Pocket TTS does), so installs are
+    # also read straight from the registry where python.org-style installs
+    # register themselves (PEP 514). Without that, a machine whose only
+    # `python` is too new, with an older one installed beside it and no
+    # launcher, had no fallback at all: the brain's dependencies have no
+    # wheels for the newest Python for a while after it ships (onnxruntime,
+    # for one), and the venv build failed with nothing else to try.
+    $candidates = @()
     $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
-    if (-not $pyLauncher) { return @() }
-    $lines = & $pyLauncher.Source -0p 2>$null
-    $candidates = foreach ($line in $lines) {
-        if ($line -match '^\s*-V:(\d+)\.(\d+)(?:\[-?\d*\])?\s+(.+?)\s*$') {
-            $path = $Matches[3].Trim()
-            if (Test-Path $path) {
-                [PSCustomObject]@{ Version = [version]"$($Matches[1]).$($Matches[2])"; Path = $path }
+    if ($pyLauncher) {
+        $lines = & $pyLauncher.Source -0p 2>$null
+        $candidates += foreach ($line in $lines) {
+            if ($line -match '^\s*-V:(\d+)\.(\d+)(?:\[-?\d*\])?\s+(.+?)\s*$') {
+                $path = $Matches[3].Trim()
+                if (Test-Path $path) {
+                    [PSCustomObject]@{ Version = [version]"$($Matches[1]).$($Matches[2])"; Path = $path }
+                }
             }
         }
     }
-    return @($candidates | Sort-Object Version -Descending)
+    foreach ($root in @(
+            "HKCU:\Software\Python\PythonCore",
+            "HKLM:\Software\Python\PythonCore",
+            "HKLM:\Software\WOW6432Node\Python\PythonCore"
+        )) {
+        if (-not (Test-Path $root)) { continue }
+        foreach ($key in Get-ChildItem $root -ErrorAction SilentlyContinue) {
+            # "3.14", or "3.14-32" for a 32-bit install, which is skipped.
+            $verMatch = [regex]::Match($key.PSChildName, '^(\d+)\.(\d+)$')
+            if (-not $verMatch.Success) { continue }
+            $ipKey = Join-Path $key.PSPath "InstallPath"
+            if (-not (Test-Path $ipKey)) { continue }
+            $dir = (Get-Item $ipKey).GetValue("")
+            if (-not $dir) { continue }
+            $exe = Join-Path $dir "python.exe"
+            if (Test-Path $exe) {
+                $candidates += [PSCustomObject]@{ Version = [version]"$($verMatch.Groups[1].Value).$($verMatch.Groups[2].Value)"; Path = $exe }
+            }
+        }
+    }
+    # pyproject.toml's requires-python is >=3.11; one path once, whichever
+    # source listed it first.
+    $seen = @{}
+    $unique = foreach ($c in ($candidates | Where-Object { $_ } | Sort-Object Version -Descending)) {
+        if ($c.Version -lt [version]"3.11") { continue }
+        $k = $c.Path.ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        $c
+    }
+    return @($unique)
 }
 
 function Install-DeskmateVenv {
