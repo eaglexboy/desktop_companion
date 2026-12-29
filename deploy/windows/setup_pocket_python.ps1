@@ -40,6 +40,11 @@ $PocketPythonUrl = "https://www.python.org/ftp/python/$PocketPythonVersion/pytho
 # shared embeddable runtime.
 $PocketTtsSpec = "pocket-tts==4.0.1"
 $LoguruSpec = "loguru==0.8.0"
+# pocket-tts 4.0.1 only requires tokenizers>=0.21, with no upper bound, and
+# tokenizers 1.0 removed Tokenizer.get_vocab_size(), which pocket-tts calls at
+# startup (AttributeError, the server never comes up). Stay on 0.x until
+# pocket-tts supports 1.x.
+$TokenizersSpec = "tokenizers>=0.21,<1"
 $TorchExtraIndex = "https://download.pytorch.org/whl/cpu"
 
 function Get-PocketCandidatePythons {
@@ -198,7 +203,13 @@ function Initialize-PocketVenv {
             $ok = ($LASTEXITCODE -eq 0)
         }
         catch { $ok = $false }
-        if ($ok) { return $venvPython }
+        if ($ok) {
+            # A venv built before the tokenizers pin existed has tokenizers 1.x
+            # and a Pocket server that cannot start; pip makes this a no-op when
+            # the version is already right.
+            & $venvPython -m pip install --no-warn-script-location --quiet $TokenizersSpec
+            return $venvPython
+        }
         Write-Host "-- the existing Pocket TTS venv at $VenvDir looks broken; rebuilding it"
         Remove-Item -Recurse -Force $VenvDir -ErrorAction SilentlyContinue
     }
@@ -217,7 +228,7 @@ function Initialize-PocketVenv {
     & $venvPython -m pip install --no-warn-script-location --quiet "$TtsEngineCommonSrc[audio]"
     if ($LASTEXITCODE -ne 0) { return $null }
     Write-Host "-- installing $PocketTtsSpec (CPU-only PyTorch build, avoids several GB of CUDA wheels)"
-    & $venvPython -m pip install --no-warn-script-location --quiet $LoguruSpec $PocketTtsSpec --extra-index-url $TorchExtraIndex
+    & $venvPython -m pip install --no-warn-script-location --quiet $LoguruSpec $PocketTtsSpec $TokenizersSpec --extra-index-url $TorchExtraIndex
     if ($LASTEXITCODE -ne 0) { return $null }
     return $venvPython
 }
