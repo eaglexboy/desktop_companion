@@ -88,7 +88,7 @@ Local inference (e.g. an OpenAI-compatible endpoint via Ollama/vLLM/llama.cpp) a
 A new checkout needs its dependencies installed once before [First start](#first-start). Run the installer script for your platform — it's safe to re-run:
 
 * **Linux:** `deploy/install.sh`
-* **Windows:** `deploy\windows\install.ps1`
+* **Windows:** `deploy\windows\install.ps1` **Note**: If you get `cannot be loaded because running scripts is disabled on this system` error then you will need to temporarily bypass the local policy `powershell.exe -ExecutionPolicy Bypass -File deploy\windows\install.ps1`
 
 Each one checks for the binaries in the table above, seeds `config.toml` and the appearance catalogs, and installs the platform-specific pieces that start the companion — everything it registers starts **disabled**; the script prints the exact command to enable and start it. Neither script builds the Python virtual environment: that's a separate step, `deploy/sync_pip.sh` (run from Git Bash on Windows too), which installs this project and its `voice` extra (Piper) into a venv at `storage.workspace_dir/.venv`, read from the `config.toml` the installer script just seeded.
 
