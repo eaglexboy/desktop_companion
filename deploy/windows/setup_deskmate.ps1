@@ -294,6 +294,18 @@ function Register-DeskmateTask {
         $Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$WrapperScript`" `"$Execute`"" + $(if ($Arguments) { " $Arguments" } else { "" })
         $Execute = "powershell.exe"
     }
+    # Every hidden task (-HideConsole, the backup and Pocket TTS tasks that
+    # call powershell.exe themselves) runs powershell.exe with
+    # -WindowStyle Hidden. That hides a classic console window, but on
+    # Windows 11, where new console programs open in Windows Terminal by
+    # default, the window appears anyway, then minimises (confirmed live).
+    # `conhost.exe --headless` runs the same command with no window at all,
+    # so nothing is created to hide. Applied here, in one place, so every
+    # call site gets it.
+    if ($Execute -ieq "powershell.exe" -and $Arguments -match '-WindowStyle Hidden') {
+        $Arguments = "--headless powershell.exe $Arguments"
+        $Execute = "conhost.exe"
+    }
     if ($Arguments) {
         $action = New-ScheduledTaskAction -Execute $Execute -Argument $Arguments -WorkingDirectory $WorkingDirectory
     }
