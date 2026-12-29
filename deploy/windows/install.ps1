@@ -317,11 +317,42 @@ if (Test-Path $DefaultVoice) {
     Write-Output "-- default Piper voice already present at $DefaultVoice, leaving it alone"
 }
 else {
-    $VoiceSeedDir = Join-Path $RepoRoot "deploy\windows\stage\voices_seed"
     New-Item -ItemType Directory -Force -Path $VoicesDir | Out-Null
-    Copy-Item (Join-Path $VoiceSeedDir "default.onnx") $DefaultVoice -Force
-    Copy-Item (Join-Path $VoiceSeedDir "default.onnx.json") (Join-Path $VoicesDir "default.onnx.json") -Force
-    Write-Output "-- seeded default Piper voice at $DefaultVoice"
+    # deploy\windows\stage\voices_seed only exists after build_installer.ps1
+    # has built an installer; a plain checkout has no bundled voice, so fetch
+    # the same pinned, checksummed file build_installer.ps1 would have bundled.
+    $VoiceSeedDir = Join-Path $RepoRoot "deploy\windows\stage\voices_seed"
+    $SeedOnnx = Join-Path $VoiceSeedDir "default.onnx"
+    $SeedJson = Join-Path $VoiceSeedDir "default.onnx.json"
+    try {
+        if (-not ((Test-Path $SeedOnnx) -and (Test-Path $SeedJson))) {
+            . (Join-Path $PSScriptRoot "piper_voice_pins.ps1")
+            $VoiceCache = Join-Path $env:LOCALAPPDATA "deskmate\cache"
+            New-Item -ItemType Directory -Force -Path $VoiceCache | Out-Null
+            $SeedOnnx = Join-Path $VoiceCache "$PiperVoiceName.onnx"
+            $SeedJson = Join-Path $VoiceCache "$PiperVoiceName.onnx.json"
+            foreach ($f in @(
+                    @("$PiperVoiceName.onnx", $PiperVoiceOnnxSha256, $SeedOnnx),
+                    @("$PiperVoiceName.onnx.json", $PiperVoiceJsonSha256, $SeedJson))) {
+                if (-not ((Test-Path $f[2]) -and ((Get-FileHash $f[2] -Algorithm SHA256).Hash -ieq $f[1]))) {
+                    Write-Output "-- downloading Piper default voice file $($f[0])"
+                    Invoke-WebRequest -Uri "$PiperVoiceBaseUrl/$($f[0])" -OutFile $f[2]
+                    if ((Get-FileHash $f[2] -Algorithm SHA256).Hash -ine $f[1]) {
+                        Remove-Item $f[2] -Force
+                        throw "hash mismatch for $($f[0]) (expected $($f[1]))"
+                    }
+                }
+            }
+        }
+        Copy-Item $SeedOnnx $DefaultVoice -Force
+        Copy-Item $SeedJson (Join-Path $VoicesDir "default.onnx.json") -Force
+    }
+    catch {
+        # Not fatal: the rest of setup (config, personality, look) is
+        # independent of the voice, and Pocket TTS may still be configured.
+        Write-Warning "could not seed the default Piper voice: $($_.Exception.Message). Download $PiperVoiceBaseUrl/$PiperVoiceName.onnx and .onnx.json by hand to $VoicesDir as default.onnx and default.onnx.json, then re-run this script."
+    }
+    if (Test-Path $DefaultVoice) { Write-Output "-- seeded default Piper voice at $DefaultVoice" }
 }
 
 # --- 2. Seed config.toml --------------------------------------------------------
