@@ -33,6 +33,16 @@ foreach ($p in @($QtDir, $MingwDir, $NinjaExe)) {
 
 $env:PATH = "$MingwDir\bin;$(Split-Path $NinjaExe);$env:PATH"
 
+# Qt's installer puts CMake in <Qt root>\Tools\CMake_64\bin but never adds it
+# to PATH; use it for this run when no other cmake is available.
+if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+    $QtCMakeBin = Join-Path (Split-Path (Split-Path $NinjaExe)) "CMake_64\bin"
+    if (Test-Path (Join-Path $QtCMakeBin "cmake.exe")) { $env:PATH = "$QtCMakeBin;$env:PATH" }
+}
+if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+    throw "cmake not found on PATH or under Qt's Tools\CMake_64. Tick CMake in Qt's MaintenanceTool, or run 'winget install Kitware.CMake', then open a new terminal."
+}
+
 Write-Output "-- configuring $BuildDir (Release)"
 cmake -S $OverlayDir -B $BuildDir -G Ninja `
     -DCMAKE_BUILD_TYPE=Release `

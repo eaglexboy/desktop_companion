@@ -188,15 +188,30 @@ else {
         Write-Output "-- building the overlay (cmake, this takes a few minutes the first time)"
         $OverlayBuildDir = Join-Path $RepoRoot "overlay\build_win"
         $PriorPath = $env:PATH
-        $env:PATH = "$($QtKit.MingwDir)\bin;$(Split-Path $QtKit.NinjaExe);$env:PATH"
+        $BuildPath = "$($QtKit.MingwDir)\bin;$(Split-Path $QtKit.NinjaExe)"
+        # Qt's own installer puts CMake in <Qt root>\Tools\CMake_64\bin but
+        # never adds it to PATH, so a plain `cmake` fails on a machine that
+        # only has Qt's copy. Use it for this build only (PATH is restored below).
+        if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+            $QtCMakeBin = Join-Path (Split-Path (Split-Path $QtKit.NinjaExe)) "CMake_64\bin"
+            if (Test-Path (Join-Path $QtCMakeBin "cmake.exe")) {
+                $BuildPath = "$QtCMakeBin;$BuildPath"
+            }
+        }
+        $env:PATH = "$BuildPath;$env:PATH"
         try {
-            & cmake -S (Join-Path $RepoRoot "overlay") -B $OverlayBuildDir -G Ninja `
-                -DCMAKE_PREFIX_PATH="$($QtKit.QtDir)" `
-                -DCMAKE_CXX_COMPILER="$($QtKit.MingwDir)\bin\g++.exe" `
-                -DCMAKE_C_COMPILER="$($QtKit.MingwDir)\bin\gcc.exe" `
-                -DCMAKE_MAKE_PROGRAM="$($QtKit.NinjaExe)"
-            if ($LASTEXITCODE -eq 0) {
-                & cmake --build $OverlayBuildDir --target deskmate_overlay -j 8
+            if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+                Write-Warning "cmake was not found on PATH or in Qt's Tools\CMake_64 folder, so the overlay can't be built. Tick 'CMake' under Developer and Designer Tools in Qt's MaintenanceTool, or run 'winget install Kitware.CMake', then open a new terminal and re-run this script."
+            }
+            else {
+                & cmake -S (Join-Path $RepoRoot "overlay") -B $OverlayBuildDir -G Ninja `
+                    -DCMAKE_PREFIX_PATH="$($QtKit.QtDir)" `
+                    -DCMAKE_CXX_COMPILER="$($QtKit.MingwDir)\bin\g++.exe" `
+                    -DCMAKE_C_COMPILER="$($QtKit.MingwDir)\bin\gcc.exe" `
+                    -DCMAKE_MAKE_PROGRAM="$($QtKit.NinjaExe)"
+                if ($LASTEXITCODE -eq 0) {
+                    & cmake --build $OverlayBuildDir --target deskmate_overlay -j 8
+                }
             }
         }
         finally {
