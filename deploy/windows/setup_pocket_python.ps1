@@ -94,6 +94,39 @@ function Find-SuitablePython {
     return $null
 }
 
+function Remove-StalePythonRegistration {
+    # The Python installer is idempotent per version: if "Python <version>"
+    # is still registered as installed (typically because its folder was
+    # deleted by hand, or an earlier uninstall left the entry behind) it
+    # exits 0 and installs nothing, so there is no python.exe and no error.
+    # Removes that leftover entry, and returns $true only if it ran an
+    # uninstall. Refuses (returns $false) whenever the version's own
+    # PythonCore registration points at a python.exe that exists: that is
+    # a working Python of the user's, not a leftover, and removing it would
+    # be wrong. Also refuses unless exactly one entry matches.
+    param([Parameter(Mandatory)][string]$Version)
+    $mm = ($Version -split '\.')[0..1] -join '.'
+    $installPathKey = "HKCU:\Software\Python\PythonCore\$mm\InstallPath"
+    if (Test-Path $installPathKey) {
+        $registered = (Get-Item $installPathKey).GetValue("")
+        if ($registered -and (Test-Path (Join-Path $registered "python.exe"))) { return $false }
+    }
+    $entries = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+        Where-Object { $_.DisplayName -like "Python $Version*" -and $_.QuietUninstallString })
+    if ($entries.Count -ne 1) { return $false }
+    if ($entries[0].QuietUninstallString -notmatch '^"([^"]+)"\s*(.*)$') { return $false }
+    $uninstallExe = $Matches[1]
+    $uninstallArgs = @($Matches[2] -split '\s+' | Where-Object { $_ })
+    if ($uninstallArgs.Count -eq 0) { $uninstallArgs = @("/uninstall", "/quiet") }
+    Write-Host "-- Python $Version is still registered as installed, but its files are gone; removing the stale entry first"
+    try {
+        $proc = Start-Process -FilePath $uninstallExe -ArgumentList $uninstallArgs -Wait -PassThru
+        return ($proc.ExitCode -eq 0)
+    }
+    catch { return $false }
+}
+
 function Install-DeskmatePython {
     param([Parameter(Mandatory)][string]$CacheDir)
     $installer = Join-Path $CacheDir "python-$PocketPythonVersion-amd64.exe"
@@ -138,9 +171,15 @@ function Install-DeskmatePython {
         if ($proc.ExitCode -ne 0) {
             throw "the Python $PocketPythonVersion installer exited with code $($proc.ExitCode)"
         }
+        if (-not (Test-Path $exe) -and (Remove-StalePythonRegistration -Version $PocketPythonVersion)) {
+            $proc = Start-Process -FilePath $installer -ArgumentList $installArgs -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+                throw "the Python $PocketPythonVersion installer exited with code $($proc.ExitCode)"
+            }
+        }
     }
     if (-not (Test-Path $exe)) {
-        throw "Python $PocketPythonVersion install did not produce $exe"
+        throw "Python $PocketPythonVersion install did not produce $exe. If Settings > Apps lists 'Python $PocketPythonVersion (64-bit)', uninstall it there and re-run this script; the installer does nothing while that entry exists."
     }
     return $exe
 }
