@@ -151,7 +151,16 @@ else {
 }
 
 $OverlayExe = Join-Path $RepoRoot "overlay\build_win\deskmate_overlay.exe"
+# An existing build is only reused if nothing it is made from changed since:
+# after a git pull that touches the overlay, the old exe would otherwise be kept.
+$OverlayStale = $false
 if (Test-Path $OverlayExe) {
+    $ExeTime = (Get-Item $OverlayExe).LastWriteTime
+    $OverlaySources = @(Get-ChildItem (Join-Path $RepoRoot "overlay\src"), (Join-Path $RepoRoot "overlay\qml") -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $RepoRoot "overlay\CMakeLists.txt"))
+    $OverlayStale = [bool]($OverlaySources | Where-Object { $_.LastWriteTime -gt $ExeTime } | Select-Object -First 1)
+    if ($OverlayStale) { Write-Output "-- $OverlayExe is older than the overlay sources -- rebuilding" }
+}
+if ((Test-Path $OverlayExe) -and -not $OverlayStale) {
     Write-Output "-- found $OverlayExe"
     # Resolved even though nothing needs building this run: the
     # deskmate-overlay task below needs these bin directories on PATH to
