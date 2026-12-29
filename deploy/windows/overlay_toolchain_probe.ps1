@@ -387,7 +387,12 @@ function Request-DeskmateManualQtKit {
     Write-Host "     2. Run it, choose the 'for desktop development' option and check the box for 'Custom Installation' (not the default)"
     Write-Host "     3. When picking components, select a Qt 6.5+ MinGW 64-bit kit, plus 'MinGW' and"
     Write-Host "        'Ninja' under 'Qt <version>' > 'Build Tools' (only shown in Custom Installation)"
-    Write-Host "     4. Install to C:\Qt (the installer's own default) if you can"
+    Write-Host "        and 'CMake' under 'Developer and Designer Tools' if you don't already have it"
+    Write-Host "     4. Under the same 'Qt <version>' list, also tick these add-on modules (they are NOT"
+    Write-Host "        part of the kit, and the overlay will not build without them):"
+    Write-Host "          Qt Quick 3D, Qt Quick Timeline, Qt Shader Tools, Qt Multimedia, Qt WebSockets"
+    Write-Host "     5. Install to C:\Qt (the installer's own default) if you can"
+    Write-Host "     (Forgot one? Run C:\Qt\MaintenanceTool.exe > Add or remove components, then re-run this script.)"
     Write-Host ""
     Read-Host "   Press Enter once it's installed (or right away to skip this)" | Out-Null
 
@@ -507,3 +512,26 @@ function Request-DeskmateManualRhubarb {
                 return $null
             }
         }
+
+
+function Get-DeskmateMissingQtModules {
+    # The overlay needs several Qt add-on modules that are not part of the
+    # MinGW kit itself (see Install-DeskmateQtKit for why). A hand-installed
+    # kit can lack them and would otherwise only fail later, inside cmake's
+    # find_package, with a message that doesn't say what to tick in Qt's
+    # installer. Returns the installer's own names for whatever is missing
+    # (an empty array when everything is there).
+    param([Parameter(Mandatory)][string]$QtDir)
+    $required = [ordered]@{
+        "Quick3D"       = "Qt Quick 3D"
+        "QuickTimeline" = "Qt Quick Timeline"
+        "ShaderTools"   = "Qt Shader Tools"
+        "Multimedia"    = "Qt Multimedia"
+        "WebSockets"    = "Qt WebSockets"
+    }
+    $missing = @()
+    foreach ($module in $required.Keys) {
+        if (-not (Test-Path (Join-Path $QtDir "lib\cmake\Qt6$module"))) { $missing += $required[$module] }
+    }
+    return $missing
+}

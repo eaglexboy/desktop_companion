@@ -169,6 +169,10 @@ else {
     $QtKit = Find-DeskmateQtKit
     if ($QtKit) {
         Write-Output "-- found Qt kit: $($QtKit.QtDir) (MinGW: $($QtKit.MingwDir), Ninja: $($QtKit.NinjaExe))"
+        $MissingQtModules = @(Get-DeskmateMissingQtModules -QtDir $QtKit.QtDir)
+        if ($MissingQtModules.Count -gt 0) {
+            Write-Warning "this Qt kit is missing add-on modules the overlay needs: $($MissingQtModules -join ', '). Run C:\Qt\MaintenanceTool.exe > Add or remove components, tick them under 'Qt <version>', then re-run this script. The overlay build below will fail until they are installed."
+        }
     }
     else {
         Write-Warning "no Qt + MinGW + Ninja toolchain found (checked C:\Qt and $(Join-Path $env:LOCALAPPDATA 'deskmate\toolchain\Qt'))."
