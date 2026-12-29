@@ -17,6 +17,11 @@
 # delete, so this script detects that case specifically and asks first,
 # rather than silently taking the backup down with everything else.
 #
+# Pocket TTS's own per-user Python (%LOCALAPPDATA%\Programs\deskmate-python314,
+# installed by setup_pocket_python.ps1 only when no suitable Python was
+# found) is removed through the Python installer's own uninstall entry, not
+# by deleting the folder, so Windows' installed-apps list is left clean.
+#
 # Does NOT touch anything install.ps1 itself did not create: a manually
 # installed Qt kit at C:\Qt is left alone (Find-DeskmateQtKit in
 # overlay_toolchain_probe.ps1 checks there first, which is why re-running
@@ -231,6 +236,8 @@ Write-Output "    (config.toml, auth_token, the seeded venv, logs,"
 Write-Output "     and this project's own managed Qt/MinGW/Ninja toolchain and Rhubarb)"
 foreach ($d in $ExtraDirs) { Write-Output "  - $d (storage.workspace_dir/deploy_dir, configured outside $ConfigDir)" }
 Write-Output "  - $OverlayBuildDir (the dev overlay build)"
+$PocketPythonDir = Join-Path $env:LOCALAPPDATA "Programs\deskmate-python314"
+if (Test-Path $PocketPythonDir) { Write-Output "  - $PocketPythonDir (the Python install.ps1 added for Pocket TTS)" }
 switch ($BackupAction) {
     "move" { Write-Output "  - backup at ${BackupResolved}: will be MOVED to $BackupMoveDest first, not deleted" }
     "delete" { Write-Output "  - backup at ${BackupResolved}: will be deleted along with everything else" }
@@ -344,6 +351,66 @@ foreach ($d in $ExtraDirs) {
     catch {
         Write-Warning "could not remove $d ($($_.Exception.Message)) -- a file may still be in use; close anything using it and try again."
     }
+}
+
+# --- 2.5. Pocket TTS's own Python ---------------------------------------------
+
+function Uninstall-DeskmatePocketPython {
+    # Never throws; only ever touches the dedicated $PocketPythonDir.
+    param([Parameter(Mandatory)][string]$Dir)
+    $exe = Join-Path $Dir "python.exe"
+    $version = $null
+    if (Test-Path $exe) {
+        try {
+            $out = & $exe --version 2>&1
+            if ("$out" -match 'Python (\d+\.\d+\.\d+)') { $version = $Matches[1] }
+        }
+        catch { $version = $null }
+    }
+    $uninstallRoot = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    $entries = @()
+    if ($version) {
+        # The Python installer registers a bundle named "Python <version> (64-bit)"
+        # with a ready-made quiet uninstall command. Only an entry that is
+        # exactly this version, and unambiguous, is acted on: a per-user
+        # Python of your own with the same version would match too, and
+        # guessing wrong would remove it.
+        $entries = @(Get-ChildItem $uninstallRoot -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+            Where-Object { $_.DisplayName -like "Python $version*" -and $_.QuietUninstallString })
+    }
+    if ($entries.Count -eq 1) {
+        $cmd = $entries[0].QuietUninstallString
+        if ($cmd -match '^"([^"]+)"\s*(.*)$') {
+            Write-Output "-- uninstalling $($entries[0].DisplayName) (the Python added for Pocket TTS)"
+            try {
+                $uninstallExe = $Matches[1]
+                $uninstallArgs = @($Matches[2] -split '\s+' | Where-Object { $_ })
+                if ($uninstallArgs.Count -eq 0) { $uninstallArgs = @("/uninstall", "/quiet") }
+                $proc = Start-Process -FilePath $uninstallExe -ArgumentList $uninstallArgs -Wait -PassThru
+                if ($proc.ExitCode -ne 0) { Write-Warning "the Python uninstaller exited with code $($proc.ExitCode)" }
+            }
+            catch { Write-Warning "could not run the Python uninstaller: $($_.Exception.Message)" }
+        }
+    }
+    elseif ($entries.Count -gt 1) {
+        Write-Warning "more than one installed-apps entry matches Python $version, so none was removed. Uninstall the one for $Dir yourself in Settings > Apps."
+    }
+    elseif (Test-Path $exe) {
+        Write-Warning "no installed-apps entry found for the Python at $Dir; removing the folder only. A leftover entry may remain in Settings > Apps."
+    }
+    # The folder is dedicated to this project: whatever the uninstaller left is ours.
+    if (Test-Path $Dir) {
+        try { Remove-DeskmateItemWithRetry -Path $Dir; Write-Output "-- removed $Dir" }
+        catch { Write-Warning "could not fully remove $Dir ($($_.Exception.Message)) -- close anything using it and try again." }
+    }
+}
+
+if (Test-Path $PocketPythonDir) {
+    Uninstall-DeskmatePocketPython -Dir $PocketPythonDir
+}
+else {
+    Write-Output "-- $PocketPythonDir does not exist, skipping"
 }
 
 # --- 3. %LOCALAPPDATA%\deskmate ----------------------------------------------
