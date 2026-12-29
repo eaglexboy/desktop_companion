@@ -37,12 +37,24 @@ if ($OverlayBuilt) { $toStart += "deskmate-overlay" }
 if ($ResourcesAgentReady) { $toStart += "deskmate-resources-agent" }
 if ($PocketTtsRegistered) { $toStart += "deskmate-pocket-tts" }
 
+$failed = @()
 foreach ($t in $toStart) {
-    $wasEnabled = (Get-ScheduledTask -TaskName $t).State -ne "Disabled"
-    if (-not $wasEnabled) { Enable-ScheduledTask -TaskName $t | Out-Null }
-    Start-ScheduledTask -TaskName $t
-    if (-not $wasEnabled) { Disable-ScheduledTask -TaskName $t | Out-Null }
+    $stateBefore = (Get-ScheduledTask -TaskName $t).State
+    $wasEnabled = $stateBefore -ne "Disabled"
+    try {
+        if (-not $wasEnabled) { Enable-ScheduledTask -TaskName $t | Out-Null }
+        Start-ScheduledTask -TaskName $t
+    }
+    catch {
+        # Name the task: the bare CIM error does not say which one it was.
+        $failed += $t
+        Write-Warning "$t (state before: $stateBefore, after: $((Get-ScheduledTask -TaskName $t).State)): $($_.Exception.Message)"
+    }
+    finally {
+        if (-not $wasEnabled) { Disable-ScheduledTask -TaskName $t | Out-Null }
+    }
 }
+$toStart = @($toStart | Where-Object { $failed -notcontains $_ })
 Write-Output "-- started: $($toStart -join ', ')"
 if (-not $OverlayBuilt) { Write-Output "   (deskmate-overlay skipped -- $OverlayExe not built yet; re-run install.ps1 once it is)" }
 if (-not $ResourcesAgentReady) { Write-Output "   (deskmate-resources-agent skipped -- no resources-agent.toml yet: docs/SPEC_RESOURCE_SIDECAR.md)" }
