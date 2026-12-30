@@ -151,7 +151,16 @@ else {
 }
 
 $OverlayExe = Join-Path $RepoRoot "overlay\build_win\deskmate_overlay.exe"
+# An existing build is only reused if nothing it is made from changed since:
+# after a git pull that touches the overlay, the old exe would otherwise be kept.
+$OverlayStale = $false
 if (Test-Path $OverlayExe) {
+    $ExeTime = (Get-Item $OverlayExe).LastWriteTime
+    $OverlaySources = @(Get-ChildItem (Join-Path $RepoRoot "overlay\src"), (Join-Path $RepoRoot "overlay\qml") -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $RepoRoot "overlay\CMakeLists.txt"))
+    $OverlayStale = [bool]($OverlaySources | Where-Object { $_.LastWriteTime -gt $ExeTime } | Select-Object -First 1)
+    if ($OverlayStale) { Write-Output "-- $OverlayExe is older than the overlay sources -- rebuilding" }
+}
+if ((Test-Path $OverlayExe) -and -not $OverlayStale) {
     Write-Output "-- found $OverlayExe"
     # Resolved even though nothing needs building this run: the
     # deskmate-overlay task below needs these bin directories on PATH to
@@ -169,6 +178,10 @@ else {
     $QtKit = Find-DeskmateQtKit
     if ($QtKit) {
         Write-Output "-- found Qt kit: $($QtKit.QtDir) (MinGW: $($QtKit.MingwDir), Ninja: $($QtKit.NinjaExe))"
+        $MissingQtModules = @(Get-DeskmateMissingQtModules -QtDir $QtKit.QtDir)
+        if ($MissingQtModules.Count -gt 0) {
+            Write-Warning "this Qt kit is missing add-on modules the overlay needs: $($MissingQtModules -join ', '). Run C:\Qt\MaintenanceTool.exe > Add or remove components, tick them under 'Qt <version>', then re-run this script. The overlay build below will fail until they are installed."
+        }
     }
     else {
         Write-Warning "no Qt + MinGW + Ninja toolchain found (checked C:\Qt and $(Join-Path $env:LOCALAPPDATA 'deskmate\toolchain\Qt'))."
@@ -188,15 +201,30 @@ else {
         Write-Output "-- building the overlay (cmake, this takes a few minutes the first time)"
         $OverlayBuildDir = Join-Path $RepoRoot "overlay\build_win"
         $PriorPath = $env:PATH
-        $env:PATH = "$($QtKit.MingwDir)\bin;$(Split-Path $QtKit.NinjaExe);$env:PATH"
+        $BuildPath = "$($QtKit.MingwDir)\bin;$(Split-Path $QtKit.NinjaExe)"
+        # Qt's own installer puts CMake in <Qt root>\Tools\CMake_64\bin but
+        # never adds it to PATH, so a plain `cmake` fails on a machine that
+        # only has Qt's copy. Use it for this build only (PATH is restored below).
+        if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+            $QtCMakeBin = Join-Path (Split-Path (Split-Path $QtKit.NinjaExe)) "CMake_64\bin"
+            if (Test-Path (Join-Path $QtCMakeBin "cmake.exe")) {
+                $BuildPath = "$QtCMakeBin;$BuildPath"
+            }
+        }
+        $env:PATH = "$BuildPath;$env:PATH"
         try {
-            & cmake -S (Join-Path $RepoRoot "overlay") -B $OverlayBuildDir -G Ninja `
-                -DCMAKE_PREFIX_PATH="$($QtKit.QtDir)" `
-                -DCMAKE_CXX_COMPILER="$($QtKit.MingwDir)\bin\g++.exe" `
-                -DCMAKE_C_COMPILER="$($QtKit.MingwDir)\bin\gcc.exe" `
-                -DCMAKE_MAKE_PROGRAM="$($QtKit.NinjaExe)"
-            if ($LASTEXITCODE -eq 0) {
-                & cmake --build $OverlayBuildDir --target deskmate_overlay -j 8
+            if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+                Write-Warning "cmake was not found on PATH or in Qt's Tools\CMake_64 folder, so the overlay can't be built. Tick 'CMake' under Developer and Designer Tools in Qt's MaintenanceTool, or run 'winget install Kitware.CMake', then open a new terminal and re-run this script."
+            }
+            else {
+                & cmake -S (Join-Path $RepoRoot "overlay") -B $OverlayBuildDir -G Ninja `
+                    -DCMAKE_PREFIX_PATH="$($QtKit.QtDir)" `
+                    -DCMAKE_CXX_COMPILER="$($QtKit.MingwDir)\bin\g++.exe" `
+                    -DCMAKE_C_COMPILER="$($QtKit.MingwDir)\bin\gcc.exe" `
+                    -DCMAKE_MAKE_PROGRAM="$($QtKit.NinjaExe)"
+                if ($LASTEXITCODE -eq 0) {
+                    & cmake --build $OverlayBuildDir --target deskmate_overlay -j 8
+                }
             }
         }
         finally {
@@ -298,11 +326,42 @@ if (Test-Path $DefaultVoice) {
     Write-Output "-- default Piper voice already present at $DefaultVoice, leaving it alone"
 }
 else {
-    $VoiceSeedDir = Join-Path $RepoRoot "deploy\windows\stage\voices_seed"
     New-Item -ItemType Directory -Force -Path $VoicesDir | Out-Null
-    Copy-Item (Join-Path $VoiceSeedDir "default.onnx") $DefaultVoice -Force
-    Copy-Item (Join-Path $VoiceSeedDir "default.onnx.json") (Join-Path $VoicesDir "default.onnx.json") -Force
-    Write-Output "-- seeded default Piper voice at $DefaultVoice"
+    # deploy\windows\stage\voices_seed only exists after build_installer.ps1
+    # has built an installer; a plain checkout has no bundled voice, so fetch
+    # the same pinned, checksummed file build_installer.ps1 would have bundled.
+    $VoiceSeedDir = Join-Path $RepoRoot "deploy\windows\stage\voices_seed"
+    $SeedOnnx = Join-Path $VoiceSeedDir "default.onnx"
+    $SeedJson = Join-Path $VoiceSeedDir "default.onnx.json"
+    try {
+        if (-not ((Test-Path $SeedOnnx) -and (Test-Path $SeedJson))) {
+            . (Join-Path $PSScriptRoot "piper_voice_pins.ps1")
+            $VoiceCache = Join-Path $env:LOCALAPPDATA "deskmate\cache"
+            New-Item -ItemType Directory -Force -Path $VoiceCache | Out-Null
+            $SeedOnnx = Join-Path $VoiceCache "$PiperVoiceName.onnx"
+            $SeedJson = Join-Path $VoiceCache "$PiperVoiceName.onnx.json"
+            foreach ($f in @(
+                    @("$PiperVoiceName.onnx", $PiperVoiceOnnxSha256, $SeedOnnx),
+                    @("$PiperVoiceName.onnx.json", $PiperVoiceJsonSha256, $SeedJson))) {
+                if (-not ((Test-Path $f[2]) -and ((Get-FileHash $f[2] -Algorithm SHA256).Hash -ieq $f[1]))) {
+                    Write-Output "-- downloading Piper default voice file $($f[0])"
+                    Invoke-WebRequest -Uri "$PiperVoiceBaseUrl/$($f[0])" -OutFile $f[2]
+                    if ((Get-FileHash $f[2] -Algorithm SHA256).Hash -ine $f[1]) {
+                        Remove-Item $f[2] -Force
+                        throw "hash mismatch for $($f[0]) (expected $($f[1]))"
+                    }
+                }
+            }
+        }
+        Copy-Item $SeedOnnx $DefaultVoice -Force
+        Copy-Item $SeedJson (Join-Path $VoicesDir "default.onnx.json") -Force
+    }
+    catch {
+        # Not fatal: the rest of setup (config, personality, look) is
+        # independent of the voice, and Pocket TTS may still be configured.
+        Write-Warning "could not seed the default Piper voice: $($_.Exception.Message). Download $PiperVoiceBaseUrl/$PiperVoiceName.onnx and .onnx.json by hand to $VoicesDir as default.onnx and default.onnx.json, then re-run this script."
+    }
+    if (Test-Path $DefaultVoice) { Write-Output "-- seeded default Piper voice at $DefaultVoice" }
 }
 
 # --- 2. Seed config.toml --------------------------------------------------------
@@ -638,6 +697,18 @@ function Register-DeskmateTask {
         $EnvArgs = ($EnvVars | ForEach-Object { " `"ENV:$_`"" }) -join ""
         $Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$WrapperScript`"$EnvArgs `"$Execute`"" + $(if ($Arguments) { " $Arguments" } else { "" })
         $Execute = "powershell.exe"
+    }
+    # Every hidden task (-HideConsole, the backup and Pocket TTS tasks that
+    # call powershell.exe themselves) runs powershell.exe with
+    # -WindowStyle Hidden. That hides a classic console window, but on
+    # Windows 11, where new console programs open in Windows Terminal by
+    # default, the window appears anyway, then minimises (confirmed live).
+    # `conhost.exe --headless` runs the same command with no window at all,
+    # so nothing is created to hide. Applied here, in one place, so every
+    # call site gets it.
+    if ($Execute -ieq "powershell.exe" -and $Arguments -match '-WindowStyle Hidden') {
+        $Arguments = "--headless powershell.exe $Arguments"
+        $Execute = "conhost.exe"
     }
     if ($Arguments) {
         $action = New-ScheduledTaskAction -Execute $Execute -Argument $Arguments -WorkingDirectory $WorkingDirectory

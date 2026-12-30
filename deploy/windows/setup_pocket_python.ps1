@@ -40,6 +40,11 @@ $PocketPythonUrl = "https://www.python.org/ftp/python/$PocketPythonVersion/pytho
 # shared embeddable runtime.
 $PocketTtsSpec = "pocket-tts==4.0.1"
 $LoguruSpec = "loguru==0.8.0"
+# pocket-tts 4.0.1 only requires tokenizers>=0.21, with no upper bound, and
+# tokenizers 1.0 removed Tokenizer.get_vocab_size(), which pocket-tts calls at
+# startup (AttributeError, the server never comes up). Stay on 0.x until
+# pocket-tts supports 1.x.
+$TokenizersSpec = "tokenizers>=0.21,<1"
 $TorchExtraIndex = "https://download.pytorch.org/whl/cpu"
 
 function Get-PocketCandidatePythons {
@@ -94,6 +99,39 @@ function Find-SuitablePython {
     return $null
 }
 
+function Remove-StalePythonRegistration {
+    # The Python installer is idempotent per version: if "Python <version>"
+    # is still registered as installed (typically because its folder was
+    # deleted by hand, or an earlier uninstall left the entry behind) it
+    # exits 0 and installs nothing, so there is no python.exe and no error.
+    # Removes that leftover entry, and returns $true only if it ran an
+    # uninstall. Refuses (returns $false) whenever the version's own
+    # PythonCore registration points at a python.exe that exists: that is
+    # a working Python of the user's, not a leftover, and removing it would
+    # be wrong. Also refuses unless exactly one entry matches.
+    param([Parameter(Mandatory)][string]$Version)
+    $mm = ($Version -split '\.')[0..1] -join '.'
+    $installPathKey = "HKCU:\Software\Python\PythonCore\$mm\InstallPath"
+    if (Test-Path $installPathKey) {
+        $registered = (Get-Item $installPathKey).GetValue("")
+        if ($registered -and (Test-Path (Join-Path $registered "python.exe"))) { return $false }
+    }
+    $entries = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+        Where-Object { $_.DisplayName -like "Python $Version*" -and $_.QuietUninstallString })
+    if ($entries.Count -ne 1) { return $false }
+    if ($entries[0].QuietUninstallString -notmatch '^"([^"]+)"\s*(.*)$') { return $false }
+    $uninstallExe = $Matches[1]
+    $uninstallArgs = @($Matches[2] -split '\s+' | Where-Object { $_ })
+    if ($uninstallArgs.Count -eq 0) { $uninstallArgs = @("/uninstall", "/quiet") }
+    Write-Host "-- Python $Version is still registered as installed, but its files are gone; removing the stale entry first"
+    try {
+        $proc = Start-Process -FilePath $uninstallExe -ArgumentList $uninstallArgs -Wait -PassThru
+        return ($proc.ExitCode -eq 0)
+    }
+    catch { return $false }
+}
+
 function Install-DeskmatePython {
     param([Parameter(Mandatory)][string]$CacheDir)
     $installer = Join-Path $CacheDir "python-$PocketPythonVersion-amd64.exe"
@@ -138,9 +176,15 @@ function Install-DeskmatePython {
         if ($proc.ExitCode -ne 0) {
             throw "the Python $PocketPythonVersion installer exited with code $($proc.ExitCode)"
         }
+        if (-not (Test-Path $exe) -and (Remove-StalePythonRegistration -Version $PocketPythonVersion)) {
+            $proc = Start-Process -FilePath $installer -ArgumentList $installArgs -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+                throw "the Python $PocketPythonVersion installer exited with code $($proc.ExitCode)"
+            }
+        }
     }
     if (-not (Test-Path $exe)) {
-        throw "Python $PocketPythonVersion install did not produce $exe"
+        throw "Python $PocketPythonVersion install did not produce $exe. If Settings > Apps lists 'Python $PocketPythonVersion (64-bit)', uninstall it there and re-run this script; the installer does nothing while that entry exists."
     }
     return $exe
 }
@@ -159,7 +203,13 @@ function Initialize-PocketVenv {
             $ok = ($LASTEXITCODE -eq 0)
         }
         catch { $ok = $false }
-        if ($ok) { return $venvPython }
+        if ($ok) {
+            # A venv built before the tokenizers pin existed has tokenizers 1.x
+            # and a Pocket server that cannot start; pip makes this a no-op when
+            # the version is already right.
+            & $venvPython -m pip install --no-warn-script-location --quiet $TokenizersSpec
+            return $venvPython
+        }
         Write-Host "-- the existing Pocket TTS venv at $VenvDir looks broken; rebuilding it"
         Remove-Item -Recurse -Force $VenvDir -ErrorAction SilentlyContinue
     }
@@ -178,7 +228,7 @@ function Initialize-PocketVenv {
     & $venvPython -m pip install --no-warn-script-location --quiet "$TtsEngineCommonSrc[audio]"
     if ($LASTEXITCODE -ne 0) { return $null }
     Write-Host "-- installing $PocketTtsSpec (CPU-only PyTorch build, avoids several GB of CUDA wheels)"
-    & $venvPython -m pip install --no-warn-script-location --quiet $LoguruSpec $PocketTtsSpec --extra-index-url $TorchExtraIndex
+    & $venvPython -m pip install --no-warn-script-location --quiet $LoguruSpec $PocketTtsSpec $TokenizersSpec --extra-index-url $TorchExtraIndex
     if ($LASTEXITCODE -ne 0) { return $null }
     return $venvPython
 }

@@ -90,6 +90,10 @@ A new checkout needs its dependencies installed once before [First start](#first
 * **Linux:** `deploy/install.sh`
 * **Windows:** `deploy\windows\install.ps1`
 
+  **Installing Qt by hand instead of letting the script download it:** use the Qt Online Installer's *Custom Installation*, install to `C:\Qt`, and tick, under `Qt <version>`, the **MinGW 64-bit** kit plus the add-on modules **Qt Quick 3D, Qt Quick Timeline, Qt Shader Tools, Qt Multimedia** and **Qt WebSockets**; under `Build Tools` (or `Developer and Designer Tools`) tick **MinGW**, **Ninja** and **CMake**. A missing add-on is the usual reason the overlay fails to build. Add it later with `C:\Qt\MaintenanceTool.exe` > *Add or remove components*.
+
+  **Note**: If you get `cannot be loaded because running scripts is disabled on this system` error then you will need to temporarily bypass the local policy `powershell.exe -ExecutionPolicy Bypass -File deploy\windows\install.ps1`
+
 Each one checks for the binaries in the table above, seeds `config.toml` and the appearance catalogs, and installs the platform-specific pieces that start the companion — everything it registers starts **disabled**; the script prints the exact command to enable and start it. Neither script builds the Python virtual environment: that's a separate step, `deploy/sync_pip.sh` (run from Git Bash on Windows too), which installs this project and its `voice` extra (Piper) into a venv at `storage.workspace_dir/.venv`, read from the `config.toml` the installer script just seeded.
 
 **Updating a dev checkout:** `git pull` and restarting the brain/Admin app/overlay is enough for a plain code change (`brain` is installed editable into the venv, and `status_page` is never installed at all, just imported from the checkout) — but not when the update adds a dependency, bumps a pinned binary version, or adds a new service: rerun `deploy/sync_pip.sh` and the installer script above too in that case (both are safe to re-run).

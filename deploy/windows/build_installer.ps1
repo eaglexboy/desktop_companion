@@ -63,10 +63,7 @@ $TtsServeUrl = "https://github.com/scorbo2/tts-serve/archive/refs/tags/$TtsServe
 # domain" for its dataset outright, and the LJ Speech dataset itself (public
 # domain LibriVox recordings of public-domain texts) is independently known
 # to be public domain; rhasspy/piper-voices as a whole is also tagged MIT.
-$PiperVoiceName = "en_US-ljspeech-medium"
-$PiperVoiceOnnxSha256 = "6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22"
-$PiperVoiceJsonSha256 = "141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860"
-$PiperVoiceBaseUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/medium"
+. (Join-Path $PSScriptRoot "piper_voice_pins.ps1")  # $PiperVoiceName, its pinned hashes and URL
 
 function Get-VerifiedDownload([string]$Url, [string]$Sha256, [string]$Dest) {
     if (Test-Path $Dest) {

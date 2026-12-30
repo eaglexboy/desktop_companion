@@ -34,7 +34,13 @@ function Test-DeskmateBrainImportable {
     # ran before this and reported "importable" regardless. Caught explicitly
     # so a bad path reads as "not importable", not stale-True.
     try {
-        & $PythonExe -c "import brain" 2>$null | Out-Null
+        # `import brain` alone is not enough: run from the repo folder it
+        # succeeds on any Python (the package is just a directory there), so
+        # a system Python with none of the dependencies passed this check and
+        # only failed later, inside the LLM setup, on `import pydantic`.
+        # brain.llm_setup is what that setup actually runs, and imports the
+        # real dependencies.
+        & $PythonExe -c "import brain.llm_setup" 2>$null | Out-Null
         return $LASTEXITCODE -eq 0
     }
     catch {

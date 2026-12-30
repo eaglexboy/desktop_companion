@@ -571,6 +571,9 @@ Window {
             if (playbackState === MediaPlayer.StoppedState)
                 root.chunkOver();
         }
+        onErrorOccurred: function (error, errorString) {
+            console.warn("speech playback error:", error, errorString, "device:", speechOutput.device.description);
+        }
         onMediaStatusChanged: {
             // later, as the player is still in the middle of reporting this one
             if (mediaStatus === MediaPlayer.InvalidMedia)

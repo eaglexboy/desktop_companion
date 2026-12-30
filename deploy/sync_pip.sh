@@ -41,7 +41,25 @@ if [ ! -f "$CONFIG_FILE" ]; then
     echo "No config at $CONFIG_FILE — copy config.example.toml there and fill it in first." >&2
     exit 1
 fi
-workspace_dir() { python3 -c "import tomllib,sys; print(tomllib.load(open(sys.argv[1],'rb'))['storage']['workspace_dir'])" "$CONFIG_FILE"; }
+# The interpreter used to read config.toml and, unless overridden below, to
+# create the venv. DESKMATE_VENV_PYTHON wins (see further down). Otherwise
+# python3, then python: Git Bash on Windows usually has no python3 at all (or
+# only the Microsoft Store stub, which exists but cannot run), while `python`
+# is the real one. Each candidate must actually run, not merely be on PATH.
+BOOT_PYTHON=""
+for candidate in "${DESKMATE_VENV_PYTHON:-}" python3 python; do
+    [ -n "$candidate" ] || continue
+    if "$candidate" -c "import sys" >/dev/null 2>&1; then
+        BOOT_PYTHON="$candidate"
+        break
+    fi
+done
+if [ -z "$BOOT_PYTHON" ]; then
+    echo "No working Python found (tried DESKMATE_VENV_PYTHON, python3, python). Install Python 3.11+ and make sure it is on PATH." >&2
+    exit 1
+fi
+
+workspace_dir() { "$BOOT_PYTHON" -c "import tomllib,sys; print(tomllib.load(open(sys.argv[1],'rb'))['storage']['workspace_dir'])" "$CONFIG_FILE"; }
 
 LOCAL_SOURCE="$(workspace_dir)"
 MIRROR_TARGET="${DESKMATE_VENV_MIRROR_DIR:-}"
@@ -86,7 +104,7 @@ cd "$LOCAL_SOURCE"
 # whichever installed version actually gets through pip's dependency
 # resolution, trying newest-first and falling back, rather than this
 # script guessing.
-VENV_CREATE_PYTHON="${DESKMATE_VENV_PYTHON:-python3}"
+VENV_CREATE_PYTHON="$BOOT_PYTHON"
 if [ ! -f "$VENV_DIR/bin/activate" ] && [ ! -f "$VENV_DIR/Scripts/activate" ]; then
     echo "--> Local .venv not found. Creating a fresh virtual environment..."
     "$VENV_CREATE_PYTHON" -m venv --upgrade-deps "$VENV_DIR" || "$VENV_CREATE_PYTHON" -m venv "$VENV_DIR"
