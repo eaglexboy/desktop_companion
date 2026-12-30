@@ -18,6 +18,7 @@ import base64
 import importlib
 import json
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -50,6 +51,7 @@ from brain.background import (
     _mood_decay_loop,
     _reflection_loop,
     _token_loop,
+    _tts_keep_warm_loop,
 )
 from brain.capacity import InferenceCapacityGovernor, backends_from
 from brain.config import (
@@ -81,11 +83,12 @@ from brain.pipeline import (
     task_finished,
     task_notice,
 )
-from brain.presence.desktop_bridge import DesktopPresenceBridge, PresenceState
 from brain.presence.placement import (
     ScreenInfo,
     WindowState,
 )
+from brain.presence.sources.base import PresenceSource
+from brain.presence.state_machine import PresenceState
 from brain.router import build_router
 from brain.skills.agentskills import discover as discover_agent_skills
 from brain.skills.agentskills import read_provenance
@@ -117,6 +120,7 @@ from brain.skills.permissions import (
 )
 from brain.skills.registry import SkillRegistry
 from brain.skills.runtime import SkillRuntime
+from brain.skills.sandbox import sandbox_available
 from brain.skills.selection import SelectionError, SkillCatalog
 from brain.skills.skill_env import SkillEnvError, SkillEnvStore
 from brain.skills.state import SkillStateStore
@@ -125,9 +129,6 @@ from brain.voice.stt import StreamingSTT, build_stt_coordinator
 from brain.voice.tts import build_tts_pool
 from brain.voice.voice_select import SeedVoiceSelector
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-)
 logger = logging.getLogger("deskmate.main")
 
 
@@ -144,7 +145,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
     local_pool = LLMPool([("local", LocalLLMClient(settings.llm.local), [])])
     router = build_router(settings)
 
-    desktop_bridge: DesktopPresenceBridge | None = None
+    desktop_bridge: PresenceSource | None = None
 
     def _get_presence_state() -> PresenceState:
         return (
@@ -262,7 +263,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
     def _record_permission(event: str, **fields: object) -> None:
         AuditLog(settings.skill_audit_dir).write(event, **fields)
 
-    if settings.presence.dbus_service_name:
+    if settings.presence.active:
 
         async def _on_presence_update(
             window: WindowState | None, screens: list[ScreenInfo]
@@ -278,13 +279,24 @@ def build_app_state(settings: Settings | None = None) -> AppState:
                 state_holder["state"], old_state, new_state
             )
 
-        desktop_bridge = DesktopPresenceBridge(
-            settings.presence.dbus_service_name,
-            settings.presence.dbus_object_path,
-            settings.presence.idle_after_s,
-            _on_presence_update,
-            on_transition=_on_presence_transition,
-        )
+        if os.name == "nt":
+            from brain.presence.sources.windows import WindowsDesktopSource
+
+            desktop_bridge = WindowsDesktopSource(
+                settings.presence.idle_after_s,
+                _on_presence_update,
+                on_transition=_on_presence_transition,
+            )
+        else:
+            from brain.presence.sources.linux_kde import LinuxKdeDesktopSource
+
+            desktop_bridge = LinuxKdeDesktopSource(
+                settings.presence.dbus_service_name,
+                settings.presence.dbus_object_path,
+                settings.presence.idle_after_s,
+                _on_presence_update,
+                on_transition=_on_presence_transition,
+            )
 
     skills = SkillRegistry(
         disabled=set(settings.skills.disabled),
@@ -329,6 +341,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         desk=approvals,
         audit=AuditLog(settings.skill_audit_dir),
         skill_env=SkillEnvStore(settings.skill_env_path),
+        wsl2_allowed=lambda: state_holder["state"].settings.skills.wsl2_allowed,
     )
     tasks = _build_tasks(
         settings,
@@ -465,13 +478,34 @@ async def _apply_reloaded_settings(
     """After a config.toml reload: keep what the hub hands to *new* clients
     current, and push the overlay-relevant subset (`config_update`, the same
     shape as `welcome.config`) to connected clients -- but only when it
-    actually changed, so editing an unrelated key doesn't spam the overlay."""
+    actually changed, so editing an unrelated key doesn't spam the overlay.
+
+    Also rebuilds the local LLM client and the router (both bake a given
+    settings snapshot into a real connection object, e.g. the base URL, not
+    just hold a reference to it) and swaps in the new settings object itself
+    -- without this, editing `[llm.local]` (by hand, or through the Admin
+    app's own first-run page / llm_setup.py) had no effect on any real
+    completion until brain was fully restarted, only on the next thing that
+    happened to call `get_settings()` fresh. Caught 2026-12-10: a chat reply
+    kept coming from an old test endpoint for over an hour after config.toml
+    was corrected and `brain.config: Config reloaded` had already logged."""
     changed = welcome_config_subset(new_settings) != welcome_config_subset(
         state.hub.settings
     )
     state.hub.update_settings(new_settings)
     state.capacity.configure(backends_from(new_settings.llm))
     state.tokens.path = auth.token_path(new_settings)
+
+    new_local_pool = LLMPool(
+        [("local", LocalLLMClient(new_settings.llm.local), [])]
+    )
+    new_router = build_router(new_settings)
+    state.evolution.wire_tools(new_router)
+    state.evolution.update_settings(new_settings, new_local_pool)
+    state.router = new_router
+    state.local_pool = new_local_pool
+    state.settings = new_settings
+
     if changed:
         await state.hub.broadcast(
             "config_update", welcome_config_subset(new_settings)
@@ -521,6 +555,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_mood_broadcast_loop(state)),
         asyncio.create_task(_gc_loop(state)),
         asyncio.create_task(_token_loop(state)),
+        asyncio.create_task(_tts_keep_warm_loop(state)),
     ]
     if state.desktop_bridge is not None:
         background.append(asyncio.create_task(state.desktop_bridge.run()))
@@ -620,10 +655,14 @@ async def api_skills():
     enabled = state.settings.skills.enabled
     installed, rejected = discover_agent_skills(state.settings.skills_dir)
     views = build_views(
-        state.settings.skills_dir, installed, state.skill_state.all()
+        state.settings.skills_dir,
+        installed,
+        state.skill_state.all(),
+        wsl2_allowed=lambda: state.settings.skills.wsl2_allowed,
     )
     return {
         "enabled": enabled,
+        "sandbox_available": sandbox_available(),
         "max_actions_per_reply": state.skills.max_actions,
         "skills": state.skills.describe(),
         "prompt_block": state.skills.prompt_block() if enabled else "",
@@ -657,7 +696,10 @@ async def api_skill_state(req: SkillStateRequest):
     state = _state(app)
     installed, _ = discover_agent_skills(state.settings.skills_dir)
     views = build_views(
-        state.settings.skills_dir, installed, state.skill_state.all()
+        state.settings.skills_dir,
+        installed,
+        state.skill_state.all(),
+        wsl2_allowed=lambda: state.settings.skills.wsl2_allowed,
     )
     try:
         changed = change_state(
@@ -733,7 +775,10 @@ class SkillImportRun(BaseModel):
 def _skill_importer(state: AppState) -> SkillImporter:
     found = getattr(app.state, "skill_importer", None)
     if found is None:
-        found = SkillImporter(lambda: _state(app).settings.skills_dir)
+        found = SkillImporter(
+            lambda: _state(app).settings.skills_dir,
+            wsl2_allowed=lambda: _state(app).settings.skills.wsl2_allowed,
+        )
         app.state.skill_importer = found
     return found
 
@@ -801,7 +846,10 @@ def _hints(view) -> tuple[str, ...]:
 def _installed_view(state, ref: str):
     installed, _ = discover_agent_skills(state.settings.skills_dir)
     views = build_views(
-        state.settings.skills_dir, installed, state.skill_state.all()
+        state.settings.skills_dir,
+        installed,
+        state.skill_state.all(),
+        wsl2_allowed=lambda: state.settings.skills.wsl2_allowed,
     )
     try:
         return resolve(views, ref)
@@ -955,7 +1003,10 @@ async def api_skill_vet(req: SkillVetRequest):
     state = _state(app)
     installed, _ = discover_agent_skills(state.settings.skills_dir)
     views = build_views(
-        state.settings.skills_dir, installed, state.skill_state.all()
+        state.settings.skills_dir,
+        installed,
+        state.skill_state.all(),
+        wsl2_allowed=lambda: state.settings.skills.wsl2_allowed,
     )
     try:
         view = await asyncio.to_thread(
@@ -1872,6 +1923,10 @@ async def ws_overlay(websocket: WebSocket):
 
 def run() -> None:
     import uvicorn
+
+    from brain.logsetup import configure_logging
+
+    configure_logging("brain")
 
     class _Server(uvicorn.Server):
         async def shutdown(self, sockets=None) -> None:

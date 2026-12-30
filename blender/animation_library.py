@@ -94,7 +94,7 @@ def rig_family_of(model_path: Path | None) -> str | None:
     if model_path is None:
         return None
     try:
-        data = json.loads(rig_sidecar(model_path).read_text())
+        data = json.loads(rig_sidecar(model_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     family = data.get("family") if isinstance(data, dict) else None
@@ -108,7 +108,7 @@ def is_retargeted(model_path: Path | None) -> bool:
     if model_path is None:
         return False
     try:
-        data = json.loads(rig_sidecar(model_path).read_text())
+        data = json.loads(rig_sidecar(model_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return isinstance(data, dict) and bool(data.get("retargeted"))

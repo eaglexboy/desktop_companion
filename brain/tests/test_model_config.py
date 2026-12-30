@@ -152,9 +152,9 @@ def test_save_then_load_round_trips_and_leaves_no_temp_files(model):
 
 def test_a_refused_save_changes_nothing(model):
     mc.save(model, FULL)
-    before = mc.config_path(model).read_text()
+    before = mc.config_path(model).read_text(encoding="utf-8")
     assert not mc.save(model, doc(pose={"arm_spread": 99})).ok
-    assert mc.config_path(model).read_text() == before
+    assert mc.config_path(model).read_text(encoding="utf-8") == before
 
 
 def test_saving_nothing_removes_the_file(model):
@@ -190,7 +190,10 @@ def test_pose_falls_back_to_the_old_sidecar_and_the_config_wins_key_by_key(
     mc.save(model, doc(pose={"face_yaw": 180}))
     assert mc.pose(model) == {"face_yaw": 180, "emissive_gain": 3}
     assert (
-        json.loads(mc.pose_sidecar_path(model).read_text())["face_yaw"] == 90
+        json.loads(mc.pose_sidecar_path(model).read_text(encoding="utf-8"))[
+            "face_yaw"
+        ]
+        == 90
     )  # left alone
 
 

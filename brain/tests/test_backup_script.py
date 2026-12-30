@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    os.name == "nt",
+    reason=(
+        "deploy/backup_state.sh is a bash script, and backups are explicitly "
+        "out of scope for this release (docs/ADR_WINDOWS_PORT.md 2.1)"
+    ),
+)
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "backup_state.sh"
 

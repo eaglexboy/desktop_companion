@@ -32,7 +32,7 @@ def _face_sidecar(model_path: Path) -> dict | None:
     if not path.is_file():
         return None
     try:
-        face = json.loads(path.read_text())
+        face = json.loads(path.read_text(encoding="utf-8"))
         for key in ("eye_l", "eye_r", "mouth"):
             if not {"x", "z", "w", "h"} <= set(face[key]):
                 raise ValueError(f"{key} needs x, z, w and h")

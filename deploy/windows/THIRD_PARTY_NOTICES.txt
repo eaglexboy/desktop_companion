@@ -1,0 +1,161 @@
+Deskmate for Windows -- third-party notices
+============================================
+
+docs/ADR_WINDOWS_PORT.md section 2.10 ("Check the licence of everything
+shipped before the first release") is a checklist item, not a finished
+legal clearance. What follows is a verified starting point, written while
+building this installer -- not a substitute for one real audit (e.g.
+`pip-licenses` run against the exact staged runtime's site-packages) right
+before the first release actually ships, since every dependency bump can
+change this list.
+
+Major bundled components, their licence, and why each is here
+---------------------------------------------------------------
+
+Python 3.13 (embeddable distribution)
+    PSF License Agreement. https://docs.python.org/3/license.html
+    The runtime everything else in this installer runs on.
+
+Qt 6.12 (Core, Gui, Widgets, Qml, Quick, Quick3D, Quick3DAssetUtils,
+QuickControls2, WebSockets, Multimedia -- the modules the overlay links)
+    LGPL v3 (the open-source Qt distribution this project builds against;
+    none of the modules above are GPL-only add-ons). windeployqt links Qt
+    dynamically (separate DLLs next to deskmate_overlay.exe, never
+    statically linked into it) -- the condition LGPL v3 sets for shipping
+    a binary without also shipping that binary's own source.
+    Written offer (this paragraph is that offer: THIRD_PARTY_NOTICES.txt
+    is copied into stage by build_installer.ps1, so it ships unchanged on
+    every installed machine): for as long as this installer is
+    distributed, Deskmate offers anyone who received the Qt 6.12 DLLs
+    above either (a) Qt 6.12.1's complete corresponding source -- the
+    exact release this installer was built against, from
+    https://download.qt.io/official_releases/qt/6.12/6.12.1/single/ or
+    any other official Qt mirror -- or (b) the means to relink
+    deskmate_overlay.exe against a different build of the same Qt
+    modules. Request either by opening an issue at
+    https://github.com/eaglexboy/desktop_companion/issues. Qt's own LGPL
+    v3 licence text: https://doc.qt.io/qt-6/lgpl.html (also under
+    C:\Qt\Licenses on a machine with Qt installed).
+
+Rhubarb Lip Sync 1.14.0
+    MIT (Daniel Wolf), bundled with every one of its own third-party
+    licences (Boost, the CMU Sphinx US English acoustic model, and others)
+    in its own LICENSE.md, copied as-is into
+    tools\rhubarb\LICENSE-rhubarb.md by build_installer.ps1 -- that file is
+    itself the full, authoritative notice for everything under tools\rhubarb.
+
+tts-serve 1.6 (scorbo2/tts-serve, the `tts-engine-common` package only)
+    MIT (Steve Corbett), copied as-is into
+    tools\pocket_tts\LICENSE-tts-serve.txt.
+
+Pocket TTS (kyutai-labs/pocket-tts, PyPI package `pocket-tts` 4.0.1)
+    MIT, per the upstream repository's declared licence. Model weights
+    (kyutai/pocket-tts on HuggingFace) are fetched by the user's own
+    install on first run, not bundled -- their own licence/terms are
+    accepted on HuggingFace at download time, outside this installer.
+    Preset voices need no HuggingFace account; cloning (not enabled by
+    this installer's default config) needs the gated weights and a
+    HuggingFace login, per server_pocketTTS.md's own documentation.
+
+Piper (`piper-tts` PyPI package, an optional-dependency pip install, not a
+separate download)
+    GPL-3.0-or-later (OHF-Voice/piper1-gpl -- the actively maintained
+    successor to the original MIT-licensed rhasspy/piper; the PyPI package
+    relicensed when the project moved there, confirmed from the installed
+    package's own METADATA, not assumed from its old reputation).
+    `brain/voice/tts_local.py`'s `PiperTTSBackend` shells out to the `piper`
+    CLI as a separate process (`asyncio.create_subprocess_exec`, model path
+    and flags passed as argv) rather than importing Piper's own Python API
+    into this process -- the FSF's own "mere aggregation via an arm's-length
+    interface" line, so this does not pull the rest of deskmate-brain under
+    GPL. GPL-3.0 does still apply to Piper itself as bundled here.
+    The GPL-3.0 licence text itself is already shipped: pip's own
+    `piper_tts-1.9.0.dist-info\licenses\COPYING`, staged under
+    python\Lib\site-packages like any other installed package, and
+    `[Files]` in deskmate.iss packages all of `stage\*` with no exclusion,
+    so it reaches the installed machine unchanged -- confirmed by checking
+    deskmate.iss directly rather than assuming the normal pip layout
+    survives staging.
+    The wheel is NOT source-only, checked rather than assumed from the
+    package's Python-looking file list: `piper_tts\espeakbridge.pyd` is a
+    prebuilt win_amd64 binary extension (the wheel tag itself says
+    `cp39-abi3-win_amd64`, `Root-Is-Purelib: false`), so GPL-3.0's
+    corresponding-source obligation for *that* binary is real, not already
+    satisfied by shipping a plain Python package.
+    Piper is GPL-3.0-or-later, outright. Written offer, same shape as
+    Qt's and FFmpeg's elsewhere in this file: for as long as this
+    installer is distributed, the complete corresponding source for
+    espeakbridge.pyd is the git tag matching version 1.9.0 in
+    https://github.com/OHF-voice/piper1-gpl/tags -- pinned to that tag,
+    not the repo's default branch, since a later release could otherwise
+    make the linked source no longer match what was actually shipped.
+    The GPL-3.0 licence text itself already ships in this installer,
+    verbatim, in-tree at
+    python\Lib\site-packages\piper_tts-1.9.0.dist-info\licenses\COPYING.
+
+Piper default voice model, en_US-ljspeech-medium (rhasspy/piper-voices on
+HuggingFace, bundled as voices_seed\default.onnx(.json))
+    The rhasspy/piper-voices repository as a whole is tagged MIT on
+    HuggingFace. This particular voice's own MODEL_CARD additionally states
+    its training dataset's licence outright as "public domain" (the LJ
+    Speech Dataset: public-domain LibriVox recordings of public-domain
+    texts) -- unlike several of this repo's other voices, whose MODEL_CARDs
+    only link to a third-party dataset page instead of stating a licence
+    (en_US-lessac, en_US-amy) or state an explicitly non-commercial one
+    (en_US-ryan: CC BY-NC-SA 4.0), which is why neither of those was picked
+    instead.
+
+faster-whisper, huggingface_hub, tokenizers, numpy, av, soundfile,
+onnxruntime, ctranslate2, fastapi, uvicorn, websockets, pydantic,
+watchdog, httpx, jeepney, pyyaml, tomlkit, piper-tts, psutil, and every
+other package actually staged under python\Lib\site-packages by
+`pip install .[voice,resources]`
+    Actually run (2026-12-11) against the staged runtime's own
+    interpreter (`--python`, no install needed into the shipped tree):
+        python -m pip install pip-licenses
+        pip-licenses --python deploy\windows\stage\python\python.exe --from=mixed --format=plain
+    52 entries, one of which is deskmate-brain itself (reported
+    "UNKNOWN" for lacking a licence classifier on its own metadata --
+    this project, GPL-3.0, not a third party; 51 real third-party
+    packages). 15 BSD-3-Clause, 15 MIT, 4 "MIT; MIT License" and 2 "MIT
+    License" (same licence as plain MIT, just inconsistently
+    self-declared between packages), 1 MIT-0 (cffi), 3 Apache-2.0 plus
+    1 "Apache Software License" (tokenizers) and 1 "Apache Software
+    License; Apache-2.0" (huggingface_hub) -- same licence, same
+    inconsistent self-declaration, 1 "Apache-2.0 OR BSD-2-Clause"
+    (packaging), 1 "BSD License" (colorama), 1 "BSD 3-Clause License;
+    BSD License" (soundfile), 1 PSF-2.0 (typing_extensions), and one
+    Rust-crate-style "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND
+    CC0-1.0" (numpy) -- every one permissive, none copyleft. `certifi`
+    (MPL-2.0) and `tqdm` ("MPL-2.0 AND MIT") are the only MPL entries:
+    file-level copyleft that does not reach code merely importing them,
+    same conclusion as every permissive entry here. `piper-tts` is the
+    one real GPL-3.0-or-later result, already its own entry above.
+    This staged runtime does NOT actually contain PyTorch, scipy,
+    sentencepiece or safetensors -- an earlier draft of this paragraph
+    assumed it did; checking setup_pocket_python.ps1 directly shows
+    Pocket TTS's own heavy dependencies are pip-installed live into a
+    separate, dedicated Python 3.14.11 venv on the target machine at
+    install time (see Pocket TTS's own entry above), never staged into
+    this installer, so they carry no licence obligation for anything
+    this installer itself ships. Auditing that venv's own packages
+    would mean running this same pip-licenses command against that
+    separately-provisioned interpreter instead, on a machine that has
+    actually installed Pocket TTS -- a different, later audit, not this
+    one.
+
+FFmpeg components bundled by windeployqt for Qt Multimedia
+(avcodec/avformat/avutil/swresample/swscale DLLs)
+    LGPL v2.1+ (Qt's own FFmpeg backend build) -- same dynamic-linking
+    condition as Qt itself above, and the same written offer: for as long
+    as this installer is distributed, request this FFmpeg build's
+    corresponding source, or the means to relink against a different
+    FFmpeg build, by opening an issue at
+    https://github.com/eaglexboy/desktop_companion/issues. FFmpeg's own
+    source: https://ffmpeg.org/download.html; licence text:
+    https://ffmpeg.org/legal.html.
+
+Blender
+    Not bundled (section 2.10) -- detected if already installed, offered
+    as an external download otherwise. Its own GPL licence never applies
+    to this installer, since this installer never ships it.

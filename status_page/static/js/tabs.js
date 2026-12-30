@@ -3,6 +3,7 @@ import { $ } from "./util.js";
 import { emit } from "./bus.js";
 
 export const TABS = [
+  "llm-setup",
   "overview",
   "resources",
   "thinking",

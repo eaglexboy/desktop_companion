@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+import pytest
 
 from brain.skills.sandbox import SandboxPolicy
 from brain.skills.unseen import Misses
 from brain.tests.test_sandbox import make_runner, needs_bwrap
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason=(
+        "Misses.hidden() checks what exists on this machine's real "
+        "filesystem against the Linux bwrap sandbox's own FHS roots "
+        "(brain/skills/unseen.py); meaningless before the Windows sandbox "
+        "of docs/ADR_WINDOWS_PORT.md phase 8"
+    ),
+)
 def test_only_hidden_files_that_exist_are_reported(tmp_path):
     there = tmp_path / "config.json"
     there.write_text("x")

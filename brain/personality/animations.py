@@ -7,7 +7,6 @@ installed packs have no copy yet and makes them, which needs Blender.
 from __future__ import annotations
 
 import logging
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,7 @@ from blender.animation_library import (
     wanted_clips,
 )
 from brain.appearance import models
+from brain.appearance.blender_locate import find_blender
 from brain.appearance.spec import LookSpec
 from brain.personality.model_files import CUSTOM_PREFIX, SHARED_PACKS
 
@@ -58,7 +58,7 @@ def animation_status(deploy_dir: Path, spec: LookSpec) -> dict[str, Any] | None:
     return {
         "ready": ready,
         "missing": missing,
-        "blender": shutil.which("blender") is not None,
+        "blender": find_blender("blender") is not None,
     }
 
 

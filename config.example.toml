@@ -145,6 +145,7 @@ active_backend = "local"                  # "local" or "remote"
 voices_dir = "/path/to/deploy/storage/agent/assets/voices"
 volume = 1.0                              # Companion voice level, 0.0-1.0 (linear). Applied live on save; stacks with the system mixer's volume for the overlay
 rate = 1.0
+keep_warm_s = 180                         # Seconds idle before each remote voice engine gets a throwaway request so it stays warm (0 = off). Skipped while away. Applied live on save
 
 [voice.tts.local]
 engine = "piper"
@@ -178,15 +179,16 @@ voice_config_path = "default.onnx.json"
 #      whose capabilities list reference_text)
 #   2. seed (only from this entry's seed_voices; tts_serve only)
 #   3. the engine's own default voice
-[voice.tts.remote.voxcpm_localairig]
-provider_type = "tts_serve"
-base_url = "http://127.0.0.1:7500"        # VoxCPM tts-serve instance, local to this machine
-endpoint = "/synthesize"
-capabilities_endpoint = "/capabilities"
-priority = 20                             # Higher = prioritized, same convention as [llm.cloud.<provider_name>]
-enabled = true
-timeout_s = 10.0
-params = {}                               # e.g. { normalize = true }
+# Example configuration
+# [voice.tts.remote.voxcpm_localairig]
+# provider_type = "tts_serve"
+# base_url = "http://127.0.0.1:7500"        # VoxCPM tts-serve instance, local to this machine
+# endpoint = "/synthesize"
+# capabilities_endpoint = "/capabilities"
+# priority = 20                             # Higher = prioritized, same convention as [llm.cloud.<provider_name>]
+# enabled = true
+# timeout_s = 10.0
+# params = {}                               # e.g. { normalize = true }
 
 # Seed pools for this engine/model (VoxCPM1.5 -- seeds sound different on other
 # models, so these belong to this entry). With no reference voice, each seed
@@ -195,18 +197,18 @@ params = {}                               # e.g. { normalize = true }
 # until a redesign moves it to another group. Groups: male, female, male_robot,
 # female_robot; a robot with no matching robot pool falls back to male/female by
 # the look's femininity. Empty/omitted groups are skipped.
-[voice.tts.remote.voxcpm_localairig.seed_voices]
-male = [7, 88, 200, 314, 420, 777, 999, 1000]
-female = [5, 33, 42, 64, 123, 256]
-male_robot = [500]
+# [voice.tts.remote.voxcpm_localairig.seed_voices]
+# male = [7, 88, 200, 314, 420, 777, 999, 1000]
+# female = [5, 33, 42, 64, 123, 256]
+# male_robot = [500]
 # Used instead of a random pick while the look still has the default femininity (0.5),
 # so a fresh install starts on a known voice. Must be in the matching pool to apply.
-default_seed = 5
+# default_seed = 5
 
 # Example second instance — copy/paste/tweak this block as you bring new
 # tts-serve instances online.
 # Lower priority than voxcpm_localairig above, so it's only tried as a fallback
-# once it's enabled.
+# once both are enabled.
 # [voice.tts.remote.indextts_remoteairig]
 # provider_type = "tts_serve"
 # base_url = "http://192.168.0.21:7500"

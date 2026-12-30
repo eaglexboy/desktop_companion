@@ -215,7 +215,9 @@ def test_the_status_page_reads_nothing_that_is_specific_to_an_os():
     from pathlib import Path
 
     for name in ("resources.py", "app.py"):
-        text = (Path(status_app.__file__).parent / name).read_text()
+        text = (Path(status_app.__file__).parent / name).read_text(
+            encoding="utf-8"
+        )
         assert "resources_collect" not in text, name
         assert (
             "/proc" not in text

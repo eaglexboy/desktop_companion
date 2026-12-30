@@ -124,7 +124,9 @@ def test_every_js_module_import_resolves(settings):
 
     js_dir = Path(status_app.STATIC_DIR) / "js"
     for path in js_dir.glob("*.js"):
-        for target in re.findall(r'from "\./([\w.-]+\.js)"', path.read_text()):
+        for target in re.findall(
+            r'from "\./([\w.-]+\.js)"', path.read_text(encoding="utf-8")
+        ):
             assert (
                 js_dir / target
             ).is_file(), f"{path.name} imports missing {target}"
@@ -168,9 +170,26 @@ async def test_backup_state_reports_the_snapshot_age_and_missing_config(
 
 
 async def test_backup_state_parses_the_timers_next_run(settings, monkeypatch):
+    import os
+
+    if os.name == "nt":
+        outputs = {"state": "Ready", "info": "1793690261\n"}
+
+        async def fake_run_ps(command, timeout=3.0):
+            return 0, outputs["info" if "NextRunTime" in command else "state"]
+
+        monkeypatch.setattr(status_app, "_run_ps", fake_run_ps)
+        assert (await status_app._backup_state(settings))[
+            "next"
+        ] == 1793690261.0
+
+        outputs["info"] = ""  # nothing scheduled
+        assert (await status_app._backup_state(settings))["next"] is None
+        return
+
     outputs = {"is-active": "active", "show": "@1793690261\n"}
 
-    async def fake_run(*argv):
+    async def fake_run(*argv, timeout=3.0):
         return 0, outputs["show" if "show" in argv else "is-active"]
 
     monkeypatch.setattr(status_app, "_run", fake_run)
@@ -190,7 +209,7 @@ def test_ui_sizes_are_rem_not_px(settings):
     offenders = [
         f"{p.name}: {m.group(0)}"
         for p in css_dir.glob("*.css")
-        for m in px.finditer(p.read_text())
+        for m in px.finditer(p.read_text(encoding="utf-8"))
     ]
     assert not offenders, offenders
 
@@ -206,7 +225,7 @@ def test_scripts_carry_no_size_values(settings):
     offenders = [
         f"{p.name}: {m.group(0)}"
         for p in (Path(status_app.STATIC_DIR) / "js").glob("*.js")
-        for m in size_style.finditer(p.read_text())
+        for m in size_style.finditer(p.read_text(encoding="utf-8"))
     ]
     assert not offenders, offenders
 
@@ -775,6 +794,7 @@ def test_the_navigation_is_a_sidebar_of_named_groups_and_every_page_is_in_one(
     side = html[html.index('id="nav"') : html.index("</aside>")]
     groups = re.findall(r'class="group-name"[^>]*>([^<]+)<', side)
     assert groups == [
+        "Setup",
         "Overview",
         "Companion",
         "Appearance",
@@ -793,10 +813,9 @@ def test_the_build_page_is_in_the_navigation(settings):
 
     html = _client().get("/").text
     assert 'data-tab="build"' in html and 'id="tab-build"' in html
-    assert (
-        '"build"'
-        in (Path(status_app.STATIC_DIR) / "js" / "tabs.js").read_text()
-    )
+    assert '"build"' in (
+        Path(status_app.STATIC_DIR) / "js" / "tabs.js"
+    ).read_text(encoding="utf-8")
 
 
 def test_the_form_logic_fits_a_spec_to_a_body_without_a_browser(
@@ -881,6 +900,7 @@ console.log(JSON.stringify(out));
         [node, str(script)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
         check=False,
     )
@@ -1028,6 +1048,7 @@ def _node(tmp_path, source: str) -> dict:
         [node, str(script)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
         check=False,
     )
@@ -1148,6 +1169,7 @@ def test_the_interface_javascript_passes_the_type_checker():
         [str(tsc), "-p", str(root / "tsconfig.json")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         cwd=root,
         timeout=120,
         check=False,
@@ -1277,6 +1299,8 @@ def test_nothing_outside_the_writing_pages_can_change_anything(settings):
                     "/api/skill-import",
                     "/api/skill-updates",
                     "/api/skill-settings",
+                    "/api/llm-setup/",
+                    "/api/resources-setup/",
                 )
             ), route.path
     assert (
@@ -1368,8 +1392,8 @@ def test_config_get_and_save_work_without_the_brain(settings, config_file):
         headers=WRITE_HEADERS,
     )
     assert r.status_code == 200 and r.json()["applied"][0]["apply"] == "live"
-    assert "volume = 0.6" in config_file.read_text()
-    assert "# Deskmate test config" in config_file.read_text()
+    assert "volume = 0.6" in config_file.read_text(encoding="utf-8")
+    assert "# Deskmate test config" in config_file.read_text(encoding="utf-8")
 
 
 def test_config_save_refusals(settings, config_file):
@@ -1410,7 +1434,7 @@ def test_config_save_refusals(settings, config_file):
     )
     from brain.tests.test_config_editor import CONFIG
 
-    assert config_file.read_text() == CONFIG
+    assert config_file.read_text(encoding="utf-8") == CONFIG
 
 
 def test_config_writes_need_the_guards(settings, config_file):
@@ -1432,7 +1456,26 @@ def test_config_writes_need_the_guards(settings, config_file):
 
 
 def test_restart_brain_runs_only_the_fixed_unit(settings, monkeypatch):
+    import os
+
     calls = []
+
+    if os.name == "nt":
+
+        async def fake_run_ps(command, timeout=3.0):
+            calls.append(command)
+            return 0, ""
+
+        monkeypatch.setattr(status_app, "_run_ps", fake_run_ps)
+        r = _client().post(
+            "/api/config/restart-brain",
+            json={"unit": "evil.service"},
+            headers=WRITE_HEADERS,
+        )
+        assert r.status_code == 200
+        assert len(calls) == 1
+        assert "'deskmate-brain'" in calls[0] and "evil" not in calls[0]
+        return
 
     async def fake_run(*args, timeout=3.0):
         calls.append(args)
@@ -1448,6 +1491,311 @@ def test_restart_brain_runs_only_the_fixed_unit(settings, monkeypatch):
     assert calls == [
         ("systemctl", "--user", "restart", "deskmate-brain.service")
     ]
+
+
+def test_llm_setup_status_reflects_the_installers_placeholder(
+    settings, monkeypatch, tmp_path
+):
+    from brain import llm_setup
+
+    placeholder = Settings.model_validate(
+        {
+            **TOML_SETTINGS,
+            "storage": {
+                "workspace_dir": str(tmp_path / "ws"),
+                "deploy_dir": str(tmp_path),
+            },
+            "llm": {
+                "local": {
+                    "base_url": llm_setup.PLACEHOLDER_BASE_URL,
+                    "model": llm_setup.PLACEHOLDER_MODEL,
+                }
+            },
+        }
+    )
+    monkeypatch.setattr(status_app, "_settings", lambda: placeholder)
+    r = _client().get("/api/llm-setup/status")
+    assert r.status_code == 200 and r.json() == {"needs_setup": True}
+
+    # the generic `settings` fixture's real-looking local server reports no setup needed
+    monkeypatch.setattr(status_app, "_settings", lambda: settings)
+    r = _client().get("/api/llm-setup/status")
+    assert r.status_code == 200 and r.json() == {"needs_setup": False}
+
+
+def test_llm_setup_test_relays_a_fake_local_clients_verdict(
+    settings, monkeypatch
+):
+    from brain import llm_setup
+
+    class _Fake:
+        async def chat(self, messages, *, max_tokens=1024, **kwargs):
+            return "pong"
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(llm_setup, "LocalLLMClient", lambda cfg: _Fake())
+    r = _client().post(
+        "/api/llm-setup/test",
+        json={
+            "mode": "local",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "m",
+        },
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 200 and r.json() == {"ok": True}
+
+
+def test_llm_setup_test_an_unreachable_server_is_reported_not_a_500(settings):
+    r = _client().post(
+        "/api/llm-setup/test",
+        json={
+            "mode": "local",
+            "base_url": "http://127.0.0.1:1/v1",
+            "model": "m",
+        },
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 200
+    assert r.json()["ok"] is False
+
+
+def test_llm_setup_test_rejects_an_unknown_mode(settings):
+    r = _client().post(
+        "/api/llm-setup/test",
+        json={"mode": "carrier-pigeon"},
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 400
+
+
+def test_llm_setup_save_local_works_without_the_brain(settings, config_file):
+    client = _client()
+    d = client.get("/api/config/get").json()
+    r = client.put(
+        "/api/llm-setup/save",
+        json={
+            "mode": "local",
+            "hash": d["hash"],
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen2.5-14b",
+        },
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 200
+    text = config_file.read_text(encoding="utf-8")
+    assert 'base_url = "http://127.0.0.1:11434/v1"' in text
+    assert "# Deskmate test config" in text
+
+
+def test_llm_setup_save_cloud_adds_a_provider_without_touching_local(
+    settings, config_file
+):
+    client = _client()
+    d = client.get("/api/config/get").json()
+    r = client.put(
+        "/api/llm-setup/save",
+        json={
+            "mode": "cloud",
+            "hash": d["hash"],
+            "name": "claude2",
+            "provider_type": "anthropic",
+            "base_url": "https://api.anthropic.com",
+            "model": "claude-x",
+            "api_key": "sk-new-cloud-key",
+        },
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 200
+    text = config_file.read_text(encoding="utf-8")
+    assert "sk-new-cloud-key" in text
+    assert "[llm.local]" in text  # untouched
+
+
+def test_llm_setup_save_refusals_are_reported_cleanly(settings, config_file):
+    client = _client()
+    d = client.get("/api/config/get").json()
+    stale = client.put(
+        "/api/llm-setup/save",
+        json={
+            "mode": "local",
+            "hash": "0" * 64,
+            "base_url": "http://x/v1",
+            "model": "m",
+        },
+        headers=WRITE_HEADERS,
+    )
+    assert stale.status_code == 409
+    bad_mode = client.put(
+        "/api/llm-setup/save",
+        json={"mode": "carrier-pigeon", "hash": d["hash"]},
+        headers=WRITE_HEADERS,
+    )
+    assert bad_mode.status_code == 400
+
+
+def test_llm_setup_writes_need_the_guards(settings, config_file):
+    client = _client()
+    no_header = {
+        k: v for k, v in WRITE_HEADERS.items() if k != "x-deskmate-admin"
+    }
+    for path, method in (
+        ("/api/llm-setup/test", "post"),
+        ("/api/llm-setup/save", "put"),
+    ):
+        assert (
+            getattr(client, method)(
+                path, json={"mode": "local"}, headers=no_header
+            ).status_code
+            == 403
+        )
+
+
+def test_resources_setup_test_relays_a_fake_sidecars_verdict(
+    settings, monkeypatch
+):
+    from status_page import resources
+
+    monkeypatch.setattr(
+        resources,
+        "fetch_samples",
+        lambda url, token, timeout_s: {"rows": [{"proc": "llm"}]},
+    )
+    r = _client().post(
+        "/api/resources-setup/test",
+        json={"url": "http://127.0.0.1:8781"},
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "rows": 1, "system": False}
+
+
+def test_resources_setup_test_an_unreachable_sidecar_is_reported_not_a_500(
+    settings,
+):
+    r = _client().post(
+        "/api/resources-setup/test",
+        json={"url": "http://127.0.0.1:1"},
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 200
+    assert r.json()["ok"] is False
+
+
+def test_resources_setup_save_adds_a_source_without_the_brain(
+    settings, config_file
+):
+    client = _client()
+    d = client.get("/api/config/get").json()
+    r = client.put(
+        "/api/resources-setup/save",
+        json={
+            "hash": d["hash"],
+            "name": "llm-box",
+            "url": "http://10.0.0.5:8781",
+            "token": "sk-sidecar-token",
+        },
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 200
+    text = config_file.read_text(encoding="utf-8")
+    assert "sk-sidecar-token" in text
+    assert "# Deskmate test config" in text
+
+    # the new source now has its own group, like any other existing one
+    groups = client.get("/api/config/get").json()["groups"]
+    assert any(
+        g["path"] == ["status", "resources", "sources", "llm-box"]
+        for g in groups
+    )
+
+
+def test_resources_setup_save_refusals_are_reported_cleanly(
+    settings, config_file
+):
+    client = _client()
+    d = client.get("/api/config/get").json()
+    stale = client.put(
+        "/api/resources-setup/save",
+        json={
+            "hash": "0" * 64,
+            "name": "box",
+            "url": "http://127.0.0.1:8781",
+        },
+        headers=WRITE_HEADERS,
+    )
+    assert stale.status_code == 409
+    bad_name = client.put(
+        "/api/resources-setup/save",
+        json={
+            "hash": d["hash"],
+            "name": "not a valid name!",
+            "url": "http://127.0.0.1:8781",
+        },
+        headers=WRITE_HEADERS,
+    )
+    assert bad_name.status_code == 422
+
+
+def test_resources_setup_remove_deletes_the_source(settings, config_file):
+    client = _client()
+    d = client.get("/api/config/get").json()
+    client.put(
+        "/api/resources-setup/save",
+        json={"hash": d["hash"], "name": "box", "url": "http://127.0.0.1:8781"},
+        headers=WRITE_HEADERS,
+    )
+    d = client.get("/api/config/get").json()
+    r = client.delete(
+        f"/api/resources-setup/box?config_hash={d['hash']}",
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 200
+    groups = client.get("/api/config/get").json()["groups"]
+    assert not any(
+        g["path"] == ["status", "resources", "sources", "box"] for g in groups
+    )
+
+
+def test_resources_setup_remove_invalid_name_is_404(settings, config_file):
+    client = _client()
+    r = client.delete(
+        "/api/resources-setup/bad%20name?config_hash=" + "0" * 64,
+        headers=WRITE_HEADERS,
+    )
+    assert r.status_code == 404
+
+
+def test_resources_setup_writes_need_the_guards(settings, config_file):
+    client = _client()
+    no_header = {
+        k: v for k, v in WRITE_HEADERS.items() if k != "x-deskmate-admin"
+    }
+    assert (
+        client.post(
+            "/api/resources-setup/test",
+            json={"url": "http://127.0.0.1:8781"},
+            headers=no_header,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.put(
+            "/api/resources-setup/save",
+            json={"name": "box", "url": "http://127.0.0.1:8781"},
+            headers=no_header,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            "/api/resources-setup/box?config_hash=" + "0" * 64,
+            headers=no_header,
+        ).status_code
+        == 403
+    )
 
 
 def test_every_config_section_has_its_own_settings_page(settings):

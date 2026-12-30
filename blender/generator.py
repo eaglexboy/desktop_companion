@@ -157,7 +157,7 @@ if (
     _OVERRIDE_PATH
 ):  # settings not saved yet, for a throwaway build (the alignment sheet)
     try:
-        _override = json.loads(Path(_OVERRIDE_PATH).read_text())
+        _override = json.loads(Path(_OVERRIDE_PATH).read_text(encoding="utf-8"))
         if model_config_validate(_override).ok:
             set_model_settings_override(_override)
         else:
@@ -383,7 +383,7 @@ def main() -> None:
         fail(out_build_json, "neither --spec nor --inspect was given")
         return
 
-    spec = json.loads(Path(SPEC_PATH).read_text())
+    spec = json.loads(Path(SPEC_PATH).read_text(encoding="utf-8"))
 
     seed_val = spec.get("seed", 42)
     random.seed(seed_val)

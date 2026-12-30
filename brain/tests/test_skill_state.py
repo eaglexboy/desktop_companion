@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from brain.config import Settings
 from brain.skills import context
 from brain.skills.agentskills import discover, display_names, skill_id
 from brain.skills.importer import _label_from, install, main
@@ -44,7 +45,9 @@ def install_all(tmp_path: Path, **by_name):
     for source, spec in by_name.items():
         for name, extra in spec.items():
             src = put(tmp_path / "src" / source, None, name, extra=extra)
-            assert install(src, root, source=source).ok
+            assert install(
+                src, root, source=source, wsl2_allowed=lambda: False
+            ).ok
     return root
 
 
@@ -62,7 +65,7 @@ def env(tmp_path):
 
 
 def views_of(root, store, skills):
-    return build_views(root, skills, store.all())
+    return build_views(root, skills, store.all(), wsl2_allowed=lambda: False)
 
 
 # --- identity ------------------------------------------------------------------------
@@ -167,6 +170,59 @@ def test_flagged_skills_need_their_name_typed(env):
         confirm_text="Risky",
         **kw,
     ).enabled
+
+
+def test_a_linux_only_skill_is_a_disabled_view_on_windows_with_a_reason(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "skills"
+    src = tmp_path / "src" / "linuxy"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: linuxy\ndescription: Does a thing.\n"
+        "compatibility: Linux only\n---\nbody\n"
+    )
+    # Installed while off Windows (or from the NAS clone); Windows only needs
+    # to disable it now, not refuse to see it -- it is already there.
+    monkeypatch.setattr("brain.skills.manage.sys.platform", "linux")
+    assert install(src, root, source="e", wsl2_allowed=lambda: False).ok
+    monkeypatch.setattr("brain.skills.manage.sys.platform", "win32")
+    store = SkillStateStore(tmp_path / "state.db")
+    skills, _ = discover(root)
+    view = next(v for v in views_of(root, store, skills) if v.id == "e/linuxy")
+    assert not view.enabled and "needs Linux" in view.blocked_reason
+    assert view.exposure == "absent"
+
+    with pytest.raises(StateChangeError, match="needs Linux"):
+        change_state(
+            store,
+            views_of(root, store, skills),
+            "e/linuxy",
+            enabled=True,
+            confirmed=True,
+            changed_by="cli",
+            max_pinned=8,
+        )
+    store.close()
+
+
+def test_the_same_linux_only_skill_is_enabled_off_windows(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "skills"
+    src = tmp_path / "src" / "linuxy"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: linuxy\ndescription: Does a thing.\n"
+        "compatibility: Linux only\n---\nbody\n"
+    )
+    monkeypatch.setattr("brain.skills.manage.sys.platform", "linux")
+    assert install(src, root, source="e", wsl2_allowed=lambda: False).ok
+    store = SkillStateStore(tmp_path / "state.db")
+    skills, _ = discover(root)
+    view = next(v for v in views_of(root, store, skills) if v.id == "e/linuxy")
+    assert not view.blocked_reason
+    store.close()
 
 
 def test_pinning_needs_an_enabled_skill_respects_the_cap_and_disabling_unpins(
@@ -395,6 +451,7 @@ def test_source_label_is_the_repo_name_unless_a_different_owner_already_took_it(
         dest,
         source="skills",
         origin="https://github.com/anthropics/skills",
+        wsl2_allowed=lambda: False,
     ).ok
     assert _label_from("https://github.com/anthropics/skills", dest) == "skills"
     assert (
@@ -404,8 +461,21 @@ def test_source_label_is_the_repo_name_unless_a_different_owner_already_took_it(
 
 
 def test_importer_records_the_category_from_the_path_inside_the_repository(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
+    # main()'s own install() call uses the real wsl2_allowed() default
+    # (it has no --wsl2 flag), which reads brain.config.get_settings() --
+    # stub that rather than requiring a real config.toml on the test machine.
+    settings = Settings.model_validate(
+        {
+            "storage": {
+                "workspace_dir": str(tmp_path / "ws"),
+                "deploy_dir": str(tmp_path / "deploy"),
+            },
+            "llm": {"local": {"base_url": "http://x", "model": "m"}},
+        }
+    )
+    monkeypatch.setattr("brain.config.get_settings", lambda: settings)
     repo = tmp_path / "repo"
     put(repo / "research", None, "arxiv")
     put(repo, None, "toplevel")
@@ -421,7 +491,9 @@ def test_importer_records_the_category_from_the_path_inside_the_repository(
         assert k.path is not None
         cats[k.name] = next(
             line.split('"')[1]
-            for line in (k.path / ".source").read_text().splitlines()
+            for line in (k.path / ".source")
+            .read_text(encoding="utf-8")
+            .splitlines()
             if line.startswith("category")
         )
     assert cats == {"arxiv": "research", "toplevel": ""}

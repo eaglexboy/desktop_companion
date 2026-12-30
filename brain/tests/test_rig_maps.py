@@ -61,7 +61,7 @@ def test_every_shipped_map_is_valid_and_maps_to_quaternius_names_once():
         name, _to, signature, absent, _prune, _fold, spread = rigs.load_rig_map(
             path
         )
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         assert (
             name == path.stem
             and signature <= set(data["bones"])

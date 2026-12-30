@@ -169,7 +169,7 @@ def load_rig_map(
 ]:
     """(name, map, signature, absent, prune, fold, arm_spread) of a rig map file; RigMapError if it is not valid."""
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise RigMapError(f"{path.name}: not readable JSON ({exc})") from None
     if not isinstance(data, dict) or data.get("format") != RIG_MAP_FORMAT:

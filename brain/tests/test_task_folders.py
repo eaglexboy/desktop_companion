@@ -36,7 +36,7 @@ def test_a_saved_output_never_replaces_an_earlier_one(tmp_path):
         "/tmp/outputs/step-3.txt",
         "/tmp/outputs/step-3-2.txt",
     )
-    assert (made.outputs / "step-3.txt").read_text() == "one"
+    assert (made.outputs / "step-3.txt").read_text(encoding="utf-8") == "one"
 
 
 def test_a_scratch_folder_that_grows_too_big_is_emptied(tmp_path):
@@ -53,7 +53,10 @@ def test_removing_scratch_does_not_follow_a_link_out_of_it(tmp_path):
     outside = tmp_path / "keep"
     outside.mkdir()
     (outside / "mine").write_text("x")
-    (made.scratch / "link").symlink_to(outside)
+    try:
+        (made.scratch / "link").symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here without extra rights: {exc}")
     made.remove_scratch()
     assert (outside / "mine").exists() and not made.scratch.exists()
 

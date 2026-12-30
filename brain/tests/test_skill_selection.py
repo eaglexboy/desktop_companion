@@ -133,7 +133,9 @@ def made(tmp_path):
     root.mkdir(parents=True)
     states = SkillStateStore(tmp_path / "state.db")
     clock = Clock()
-    catalog = SkillCatalog(lambda: settings, states, clock=clock)
+    catalog = SkillCatalog(
+        lambda: settings, states, clock=clock, available=lambda: True
+    )
     yield catalog, root, states, settings, clock
     states.close()
 
@@ -172,6 +174,26 @@ def test_a_disabled_skill_is_absent_from_search_and_use(made):
         catalog.use("src/pdf-tools")
     with pytest.raises(SelectionError):
         catalog.use("pdf-tools")
+
+
+def test_without_a_sandbox_nothing_is_offered_or_usable(made):
+    """docs/ADR_WINDOWS_PORT.md 2.5: until phase 8, no bwrap means no skills,
+    whatever their own enabled state."""
+    catalog, root, states, settings, clock = made
+    _skill(root, "pdf-tools", "Merge and split PDF files.")
+    assert catalog.find("pdf").stubs
+    assert catalog.enabled()
+    assert catalog.hint()
+    assert catalog.offer().stubs
+
+    catalog._available = lambda: False
+    catalog.invalidate()
+    assert catalog.enabled() == []
+    assert catalog.hint() == ""
+    assert catalog.find("pdf").stubs == ()
+    assert catalog.offer().stubs == ()
+    with pytest.raises(SelectionError, match="available"):
+        catalog.use("src/pdf-tools")
 
 
 def test_a_skill_installed_from_outside_the_daemon_is_seen_at_once(made):
@@ -255,7 +277,10 @@ def test_references_come_only_from_inside_the_skill(made, tmp_path):
     (folder / "references").mkdir()
     (folder / "references" / "api.md").write_text("details")
     (tmp_path / "secret.txt").write_text("secret")
-    (folder / "references" / "link.md").symlink_to(tmp_path / "secret.txt")
+    try:
+        (folder / "references" / "link.md").symlink_to(tmp_path / "secret.txt")
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here without extra rights: {exc}")
     (folder / "scripts").mkdir()
     (folder / "scripts" / "run.py").write_text("print(1)")
     assert catalog.reference("pdf-tools", "references/api.md") == "details"
@@ -356,7 +381,12 @@ def test_search_and_recall_report_on_installed_skills(made, tmp_path, capsys):
     _skill(root, "pdf-tools", "Merge and split PDF files.")
     _skill(root, "weather", "Say what the weather will be.")
     _off(states, "src/weather")
-    views = manage.build_views(root, discover(root)[0], states.all())
+    views = manage.build_views(
+        root,
+        discover(root)[0],
+        states.all(),
+        wsl2_allowed=lambda: settings.skills.wsl2_allowed,
+    )
 
     assert manage._search(settings, views, "merge a pdf", all_skills=False) == 0
     out = capsys.readouterr().out

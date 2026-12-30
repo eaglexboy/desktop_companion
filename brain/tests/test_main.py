@@ -31,10 +31,12 @@ from brain.ipc.server import PROTOCOL_VERSION
 from brain.main import app, build_app_state
 from brain.pipeline import _handle_chat_text
 from brain.skills.approval import Question
+from brain.skills.sandbox import sandbox_available
+from brain.voice.rhubarb_locate import find_rhubarb
 from brain.voice.stt import Transcript
 from brain.voice.tts import TTSBackend, TTSCapabilities
 
-HAS_RHUBARB = shutil.which("rhubarb") is not None
+HAS_RHUBARB = find_rhubarb("rhubarb") is not None
 
 
 def _settings(tmp_path: Path, **overrides) -> Settings:
@@ -51,8 +53,8 @@ def _settings(tmp_path: Path, **overrides) -> Settings:
         },
         "presence": {
             "dbus_service_name": ""
-        },  # skip DesktopPresenceBridge -- no D-Bus dependency in these tests
-        "voice": {"rhubarb_bin": shutil.which("rhubarb") or "rhubarb"},
+        },  # skip constructing a presence source -- no D-Bus/Win32 dependency in these tests
+        "voice": {"rhubarb_bin": find_rhubarb("rhubarb") or "rhubarb"},
     }
     fields.update(overrides)
     return Settings.model_validate(fields)
@@ -290,7 +292,10 @@ def test_skills_can_be_looked_at_and_imported_through_the_api(client, tmp_path):
     from brain.main import app
 
     app.state.skill_importer = SkillImporter(
-        lambda: state.settings.skills_dir, fetch=fetch
+        lambda: state.settings.skills_dir,
+        fetch=fetch,
+        available=lambda: True,
+        wsl2_allowed=lambda: False,
     )
     try:
         bad = c.post("/api/skills/import/preview", json={"url": "http://x/y"})
@@ -346,6 +351,8 @@ def test_an_update_through_the_api_keeps_a_skill_on_unless_it_now_asks_for_more(
         lambda: state.settings.skills_dir,
         fetch=fetch,
         remote=lambda url: head["sha"],
+        available=lambda: True,
+        wsl2_allowed=lambda: False,
     )
     try:
         found = c.post(
@@ -380,7 +387,9 @@ def test_an_update_through_the_api_keeps_a_skill_on_unless_it_now_asks_for_more(
         # a version that asks for a tool the old one did not: switched off
         md = repo / "pdf-tools" / "SKILL.md"
         md.write_text(
-            md.read_text().replace("---\n#", "allowed-tools: Bash\n---\n#")
+            md.read_text(encoding="utf-8").replace(
+                "---\n#", "allowed-tools: Bash\n---\n#"
+            )
         )
         head["sha"] = "c" * 40
         plan = c.post(
@@ -432,7 +441,7 @@ def test_a_skills_settings_are_listed_set_and_cleared_without_showing_secrets(
     )
     assert "fc-secret" not in json.dumps(done)
     audit = "".join(
-        p.read_text()
+        p.read_text(encoding="utf-8")
         for p in state.settings.skill_audit_dir.rglob("*")
         if p.is_file()
     )
@@ -506,7 +515,7 @@ def test_asking_for_a_transcript_of_a_path_transcribes_that_file(
         if any("the quick brown fox" in t for t in texts):
             break
         time.sleep(0.05)
-    assert saved.read_text() == "the quick brown fox\n"
+    assert saved.read_text(encoding="utf-8") == "the quick brown fox\n"
     assert any("the quick brown fox" in t for t in texts)
 
 
@@ -974,6 +983,34 @@ async def test_speak_logs_backend_and_warns_when_piper_fallback_was_used(
     assert any("voice fallback" in m and "utt_log" in m for m in messages)
 
 
+async def test_speak_with_no_tts_engine_at_all_still_shows_the_reply(client):
+    # No voice files/engines configured whatsoever (TTSPool.is_empty): the
+    # overlay's chat bubble is driven by the "speech" event, not
+    # "chat_response" (which only reaches the Admin app's activity feed --
+    # see brain/pipeline.py's own comment on this), so _speak must still
+    # broadcast one per sentence, with no audio, instead of returning with
+    # nothing broadcast at all.
+    from brain.pipeline import _speak
+    from brain.voice.tts import TTSPool
+
+    _c, state = client
+    state.tts_pool = TTSPool([], None)
+    assert state.tts_pool.is_empty
+
+    broadcasts: list[dict] = []
+
+    async def record_broadcast(event_type, payload):
+        if event_type == "speech":
+            broadcasts.append(payload)
+
+    state.hub.broadcast = record_broadcast
+    await _speak(state, "One. Two.", utterance_id="utt_no_tts")
+
+    assert [b["text"] for b in broadcasts] == ["One.", "Two."]
+    assert all(b["visemes"] == [] for b in broadcasts)
+    assert broadcasts[-1]["final"] is True
+
+
 async def _noop_broadcast(event_type, payload):
     return None
 
@@ -1076,6 +1113,10 @@ def test_reload_without_overlay_relevant_change_sends_nothing(client):
         reloaded = state.settings.model_copy(deep=True)
         reloaded.voice.tts.rate = 0.8  # not part of the overlay's config subset
         c.portal.call(_apply_reloaded_settings, state, reloaded)
+        # _apply_reloaded_settings rebuilds state.router/local_pool for real (so an
+        # edited [llm.local] actually takes effect) -- re-wire the fakes onto the
+        # new ones, same as a real reload would need a real server still there.
+        _wire_fakes(state)
         # Prove nothing was queued: the next thing the socket delivers is the
         # reply to a /chat we make afterwards, not a config_update.
         c.post("/chat", json={"text": "hi", "speak": False})
@@ -1162,6 +1203,7 @@ def _install_pdf_skill(state, *, scripts: bool = False):
         source="example",
         commit="abc12345",
         category="docs/pdf",
+        wsl2_allowed=lambda: False,
     ).ok
     return skills_dir
 
@@ -1301,7 +1343,7 @@ async def _transition(
 async def test_returning_from_away_greets_with_wave_and_speech(
     client, monkeypatch
 ):
-    from brain.presence.desktop_bridge import PresenceState
+    from brain.presence.state_machine import PresenceState
 
     _c, state = client
     gestures, spoken = await _transition(
@@ -1315,7 +1357,7 @@ async def test_returning_from_away_greets_with_wave_and_speech(
 async def test_greeting_respects_cooldown_and_idle_is_not_a_return(
     client, monkeypatch
 ):
-    from brain.presence.desktop_bridge import PresenceState
+    from brain.presence.state_machine import PresenceState
 
     _c, state = client
     await _transition(
@@ -1334,7 +1376,7 @@ async def test_greeting_respects_cooldown_and_idle_is_not_a_return(
 
 
 async def test_greeting_can_be_disabled(client, monkeypatch):
-    from brain.presence.desktop_bridge import PresenceState
+    from brain.presence.state_machine import PresenceState
 
     _c, state = client
     state.settings.presence.greet_on_return = False
@@ -1345,7 +1387,7 @@ async def test_greeting_can_be_disabled(client, monkeypatch):
 
 
 async def test_greeting_waits_for_overlay_then_speaks(client, monkeypatch):
-    from brain.presence.desktop_bridge import PresenceState
+    from brain.presence.state_machine import PresenceState
 
     _c, state = client
     calls = {"n": 0}
@@ -1380,7 +1422,7 @@ async def test_greeting_held_without_overlay_and_delivered_on_connect(
         _deliver_pending_greeting,
         _handle_presence_transition,
     )
-    from brain.presence.desktop_bridge import PresenceState
+    from brain.presence.state_machine import PresenceState
 
     _c, state = client
     spoken: list[str] = []
@@ -1555,7 +1597,9 @@ def test_model_settings_list_describe_save_and_remove(client):
         ).status_code
         == 200
     )
-    saved = json.loads((model.parent / "toy.config.json").read_text())
+    saved = json.loads(
+        (model.parent / "toy.config.json").read_text(encoding="utf-8")
+    )
     assert saved == doc
     again = c.get(
         "/appearance/model-settings", params={"body": "custom:toy"}
@@ -1577,7 +1621,10 @@ def test_model_settings_list_describe_save_and_remove(client):
     )
     assert bad.status_code == 422 and bad.json()["detail"]["errors"]
     assert (
-        json.loads((model.parent / "toy.config.json").read_text()) == doc
+        json.loads(
+            (model.parent / "toy.config.json").read_text(encoding="utf-8")
+        )
+        == doc
     )  # unchanged
 
     # a stale entry is shown, then removed
@@ -1599,7 +1646,9 @@ def test_model_settings_list_describe_save_and_remove(client):
         ).status_code
         == 200
     )
-    cleaned = json.loads((model.parent / "toy.config.json").read_text())
+    cleaned = json.loads(
+        (model.parent / "toy.config.json").read_text(encoding="utf-8")
+    )
     assert not cleaned.get("accessories", {}).get("sockets")
     assert cleaned["pose"] == {"face_yaw": 90}
 
@@ -1638,7 +1687,9 @@ def test_model_settings_hold_credits_and_face(client):
         ).status_code
         == 200
     )
-    assert (model.parent / "toy.hold").read_text().strip() == "check licence"
+    assert (model.parent / "toy.hold").read_text(
+        encoding="utf-8"
+    ).strip() == "check licence"
     assert (
         c.put(
             "/appearance/model-settings/hold", json={"body": "custom:toy"}
@@ -1736,9 +1787,9 @@ def test_the_alignment_sheet_builds_with_unsaved_settings_and_saves_nothing(
     async def run_blender(
         settings, spec_path, out_glb, build_dir, settings_override=None
     ):
-        seen["spec"] = json.loads(spec_path.read_text())
+        seen["spec"] = json.loads(spec_path.read_text(encoding="utf-8"))
         seen["override"] = (
-            json.loads(settings_override.read_text())
+            json.loads(settings_override.read_text(encoding="utf-8"))
             if settings_override
             else None
         )
@@ -2229,7 +2280,7 @@ async def test_users_message_is_tagged_with_what_it_is_written_in_not_the_pin(
 async def test_the_return_greeting_is_written_by_the_character_and_remembered(
     client, monkeypatch
 ):
-    from brain.presence.desktop_bridge import PresenceState
+    from brain.presence.state_machine import PresenceState
 
     _c, state = client
     state.store.set_persona("You are a French butler.")
@@ -2259,7 +2310,7 @@ async def test_the_return_greeting_is_written_by_the_character_and_remembered(
 async def test_the_return_greeting_falls_back_to_the_fixed_line(
     client, monkeypatch
 ):
-    from brain.presence.desktop_bridge import PresenceState
+    from brain.presence.state_machine import PresenceState
 
     _c, state = client
 
@@ -2421,7 +2472,8 @@ def test_a_question_reaches_the_overlay_and_its_click_is_the_answer(client):
     assert result == {"decision": "allow_once", "how": "clicked"}
     assert state.permissions.list() == []  # a test stores nothing
     logged = "".join(
-        p.read_text() for p in state.settings.skill_audit_dir.glob("*.jsonl")
+        p.read_text(encoding="utf-8")
+        for p in state.settings.skill_audit_dir.glob("*.jsonl")
     )
     assert "permission.asked" in logged and "permission.answered" in logged
 
@@ -2445,6 +2497,11 @@ def test_permissions_are_listed_and_forgotten_with_the_token_only(client):
     assert state.permissions.list() == []
 
 
+@pytest.mark.skipif(
+    not sandbox_available(),
+    reason="docs/ADR_WINDOWS_PORT.md 2.5: until phase 8, the real app's own "
+    "catalog offers no skill at all without bwrap",
+)
 def test_skill_search_finds_enabled_skills_with_the_token_only(client):
     c, state = client
     folder = state.settings.skills_dir / "src" / "pdf-tools"
@@ -2538,7 +2595,8 @@ async def test_telling_the_companion_to_forget_takes_the_permission_back(
     said = _last_said(state)["content"]
     assert "nothing like that" in said
     logged = "".join(
-        p.read_text() for p in state.settings.skill_audit_dir.glob("*.jsonl")
+        p.read_text(encoding="utf-8")
+        for p in state.settings.skill_audit_dir.glob("*.jsonl")
     )
     assert '"by": "chat"' in logged or '"by":"chat"' in logged
 

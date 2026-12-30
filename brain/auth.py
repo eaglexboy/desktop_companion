@@ -34,6 +34,7 @@ from brain.config import (
     Settings,
     StatusConfig,
     _default_config_path,
+    deskmate_config_dir,
 )
 
 # Read by the overlay as well (overlay/src/ipc_client.cpp), as is the default below.
@@ -54,8 +55,7 @@ def _token_file(server: ServerConfig) -> Path:
     chosen = os.environ.get(TOKEN_FILE_ENV) or server.auth_token_file
     if chosen:
         return Path(chosen).expanduser()
-    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(config_home) / "deskmate" / "auth_token"
+    return deskmate_config_dir() / "auth_token"
 
 
 def token_path(settings: Settings) -> Path:
@@ -70,7 +70,7 @@ def _create(path: Path) -> None:
     scratch = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
     fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(secrets.token_urlsafe(TOKEN_BYTES) + "\n")
         try:
             os.link(scratch, path)  # appears complete or not at all
@@ -90,7 +90,7 @@ def _read_or_create(path: Path) -> str:
             _create(path)
         if stat.S_IMODE(path.stat().st_mode) & 0o077:
             path.chmod(0o600)
-        token = path.read_text().strip()
+        token = path.read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise AuthError(
             f"cannot use the access token file {path}: {exc}"
@@ -206,7 +206,11 @@ def main() -> None:
     """
     path = _default_config_path()
     try:
-        raw = tomllib.loads(path.read_text()) if path.is_file() else {}
+        raw = (
+            tomllib.loads(path.read_text(encoding="utf-8"))
+            if path.is_file()
+            else {}
+        )
         server = ServerConfig.model_validate(raw.get("server", {}))
         token_file = _token_file(server)
         token = _read_or_create(token_file)

@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from brain.appearance.manifest import append_version
-from brain.config import Settings
+from brain.config import Settings, ShortcutsConfig
 from brain.ipc.server import PROTOCOL_VERSION, OverlayHub, project_manifest
 from brain.voice.stt import (
     StreamingSTT,
@@ -167,7 +167,8 @@ def test_welcome_contains_expected_fields():
             "show_speech_bubble": True,
         }
         assert (
-            payload["config"]["shortcuts"]["toggle_interaction"] == "Meta+Alt+D"
+            payload["config"]["shortcuts"]["toggle_interaction"]
+            == ShortcutsConfig().toggle_interaction
         )
         assert payload["config"]["voice"] == {"volume": 1.0}
 

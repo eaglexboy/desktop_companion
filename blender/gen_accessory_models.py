@@ -24,7 +24,7 @@ def _accessory_sidecar(asset_path: Path) -> dict:
     """
     path = asset_path.with_suffix(".json")
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

@@ -76,11 +76,19 @@ function render(d) {
   $("units").innerHTML = d.units
     .map((u) => {
       const ok = u.active === "active";
-      if (!ok) problems.push(`${u.unit} is ${u.active}`);
+      // Windows: a task Start-ScheduledTask was just told to run gets put
+      // straight back to Disabled so testing it doesn't silently turn on
+      // auto-start at login (deploy/windows/start_companion.ps1). The
+      // process itself can still be alive and connected -- this is not a
+      // companion problem, so it stays out of the problems banner.
+      const autoStartOff = u.active === "Disabled";
+      if (!ok && !autoStartOff) problems.push(`${u.unit} is ${u.active}`);
       return row(
-        ok ? "ok" : "bad",
+        ok ? "ok" : autoStartOff ? "warn" : "bad",
         u.unit,
-        `${u.active}${u.restarts ? ` · ${u.restarts} restarts` : ""}`,
+        autoStartOff
+          ? `auto-start disabled${u.restarts ? ` · ${u.restarts} restarts` : ""}`
+          : `${u.active}${u.restarts ? ` · ${u.restarts} restarts` : ""}`,
       );
     })
     .join("");

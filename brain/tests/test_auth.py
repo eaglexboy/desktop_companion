@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 
 import pytest
@@ -40,11 +41,18 @@ def test_the_token_is_made_once_and_readable_only_by_the_user(tmp_path):
     first = auth.load_or_create_token(settings)
     path = auth.token_path(settings)
     assert len(first) >= auth.MIN_TOKEN_CHARS
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if (
+        os.name != "nt"
+    ):  # Windows has no POSIX mode bits to check (ADR_WINDOWS_PORT.md 2.6)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert auth.load_or_create_token(settings) == first
     assert list(path.parent.iterdir()) == [path]  # no scratch file left
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows has no POSIX mode bits to loosen or tighten",
+)
 def test_loose_permissions_are_tightened_and_a_useless_file_is_refused(
     tmp_path,
 ):
@@ -61,11 +69,14 @@ def test_loose_permissions_are_tightened_and_a_useless_file_is_refused(
 
 def test_where_the_token_is_kept(tmp_path, monkeypatch):
     monkeypatch.delenv(auth.TOKEN_FILE_ENV)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert (
-        auth.token_path(_settings(tmp_path))
-        == tmp_path / "xdg/deskmate/auth_token"
-    )
+    if (
+        os.name != "nt"
+    ):  # XDG_CONFIG_HOME is a Linux-only override (ADR_WINDOWS_PORT.md 2.6)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        assert (
+            auth.token_path(_settings(tmp_path))
+            == tmp_path / "xdg/deskmate/auth_token"
+        )
     configured = _settings(tmp_path, auth_token_file=str(tmp_path / "mine"))
     assert auth.token_path(configured) == tmp_path / "mine"
     monkeypatch.setenv(auth.TOKEN_FILE_ENV, str(tmp_path / "env"))
@@ -94,7 +105,10 @@ def test_a_changed_file_takes_effect_at_once_and_a_bad_one_is_ignored(tmp_path):
     assert source.current() == "m" * 40
     path.unlink()
     made = source.current()
-    assert made not in (first, "m" * 40) and path.read_text().strip() == made
+    assert (
+        made not in (first, "m" * 40)
+        and path.read_text(encoding="utf-8").strip() == made
+    )
     other = tmp_path / "other"
     other.write_text("o" * 40)
     source.path = other  # config.toml now names another file
@@ -245,4 +259,4 @@ def test_a_new_token_signs_every_browser_out_without_a_restart(admin, change):
         path.write_text("w" * 40)
     assert client.get("/", follow_redirects=False).status_code == 303
     assert _sign_in(client, token).status_code == 401
-    assert _sign_in(client, path.read_text()).status_code == 303
+    assert _sign_in(client, path.read_text(encoding="utf-8")).status_code == 303

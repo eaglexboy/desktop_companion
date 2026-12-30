@@ -269,11 +269,11 @@ def test_the_page_and_the_build_agree_on_which_materials_are_hair() -> None:
     root = Path(__file__).resolve().parents[2]
     ours = re.search(
         r'HAIR_MATERIAL = re\.compile\(r"([^"]+)"',
-        (root / "blender" / "gen_imported.py").read_text(),
+        (root / "blender" / "gen_imported.py").read_text(encoding="utf-8"),
     )
     viewer = re.search(
         r"HAIR_MATERIAL = /([^/]+)/i",
-        (root / "status_page/static/js/viewer.js").read_text(),
+        (root / "status_page/static/js/viewer.js").read_text(encoding="utf-8"),
     )
     assert ours and viewer
     assert ours.group(1) == viewer.group(1) == HAIR_MATERIAL.pattern

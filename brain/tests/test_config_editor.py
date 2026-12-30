@@ -123,7 +123,7 @@ def test_server_and_storage_are_locked(cfg):
             [{"path": ["llm", "cloud", "claude", "api_key"], "value": "x"}],
             d["hash"],
         )
-    assert cfg.read_text() == CONFIG
+    assert cfg.read_text(encoding="utf-8") == CONFIG
 
 
 def test_apply_changes_values_and_keeps_everything_else(cfg):
@@ -145,7 +145,7 @@ def test_apply_changes_values_and_keeps_everything_else(cfg):
         ],
         d["hash"],
     )
-    text = cfg.read_text()
+    text = cfg.read_text(encoding="utf-8")
     # Comments and layout are kept.
     assert (
         "# Deskmate test config -- this comment must survive every edit."
@@ -181,7 +181,10 @@ def test_unset_returns_a_setting_to_its_default(cfg):
     ce.apply(
         cfg, [{"path": ["general", "log_level"], "unset": True}], d["hash"]
     )
-    assert "log_level" not in tomllib.loads(cfg.read_text())["general"]
+    assert (
+        "log_level"
+        not in tomllib.loads(cfg.read_text(encoding="utf-8"))["general"]
+    )
     assert _field(ce.describe(cfg), "general", "log_level")["set"] is False
 
 
@@ -205,7 +208,7 @@ def test_invalid_values_are_refused_with_the_reason_and_write_nothing(cfg):
     ):
         with pytest.raises(ce.ConfigEditError, match=match):
             ce.apply(cfg, [change], d["hash"])
-    assert cfg.read_text() == CONFIG
+    assert cfg.read_text(encoding="utf-8") == CONFIG
     assert not cfg.with_name("config.toml.bak").exists()
 
 
@@ -224,13 +227,16 @@ def test_save_keeps_a_backup_and_the_file_mode(cfg):
         cfg, [{"path": ["voice", "tts", "volume"], "value": 0.3}], d["hash"]
     )
     backup = cfg.with_name("config.toml.bak")
-    assert backup.read_text() == CONFIG
-    assert (
-        stat.S_IMODE(cfg.stat().st_mode) == 0o600
-        and stat.S_IMODE(backup.stat().st_mode) == 0o600
-    )
+    assert backup.read_text(encoding="utf-8") == CONFIG
+    if (
+        os.name != "nt"
+    ):  # Windows has no POSIX mode bits to check (ADR_WINDOWS_PORT.md 2.6)
+        assert (
+            stat.S_IMODE(cfg.stat().st_mode) == 0o600
+            and stat.S_IMODE(backup.stat().st_mode) == 0o600
+        )
     restored = ce.restore_backup(cfg)
-    assert cfg.read_text() == CONFIG
+    assert cfg.read_text(encoding="utf-8") == CONFIG
     assert _field(restored, "voice", "tts", "volume")["value"] == 1.0
 
 

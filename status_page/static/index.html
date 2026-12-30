@@ -21,6 +21,8 @@
   <link rel="stylesheet" href="/static/css/personalities.css">
   <link rel="stylesheet" href="/static/css/config.css">
   <link rel="stylesheet" href="/static/css/resources.css">
+  <link rel="stylesheet" href="/static/css/llm-setup.css">
+  <link rel="stylesheet" href="/static/css/sidecars.css">
   <script type="importmap">
     { "imports": { "three": "/static/vendor/three/build/three.module.js", "three/addons/": "/static/vendor/three/examples/jsm/" } }
   </script>
@@ -36,6 +38,10 @@
   <div class="shell">
     <aside class="side">
       <nav role="tablist" aria-orientation="vertical" id="nav" aria-label="Pages">
+        <div class="group" role="group" aria-labelledby="g-setup">
+          <div class="group-name" id="g-setup">Setup</div>
+          <button role="tab" data-tab="llm-setup">LLM setup</button>
+        </div>
         <div class="group" role="group" aria-labelledby="g-overview">
           <div class="group-name" id="g-overview">Overview</div>
           <button role="tab" data-tab="overview">Overview</button>
@@ -78,6 +84,8 @@
     </aside>
     <main>
       <div class="banner" id="banner"></div>
+
+      <div class="tab" id="tab-llm-setup"></div>
 
       <div class="tab" id="tab-overview">
         <section>
@@ -654,6 +662,7 @@
       </div>
 
       <div class="tab" id="tab-resources">
+        <section class="wide" id="rsSidecars"></section>
         <section class="wide rs-controls">
           <h2>Resource use over time <span class="sp"></span>
             <select id="rsRange" aria-label="Range">

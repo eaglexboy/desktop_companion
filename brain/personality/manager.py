@@ -696,13 +696,25 @@ class PersonalityManager:
         """
         notes = [] if notes is None else notes
         pkg: Package = read_package(data)
-        known = [e["name"] for e in self.engines()]
+        engine_caps = self.engines()
+        known = [e["name"] for e in engine_caps]
         chosen = list(dict.fromkeys(engines or []))
         unknown = [e for e in chosen if e not in known]
         if unknown:
             raise ProfileError(
                 f"no speech engine called {', '.join(map(repr, unknown))} is set up here"
             )
+        if pkg.sample is not None:
+            relevant = chosen or known
+            cloning_by_name = {e["name"]: e["cloning"] for e in engine_caps}
+            if not any(cloning_by_name.get(e) for e in relevant):
+                notes.append(
+                    "this personality brings a reference voice sample, but "
+                    f"{'the engine' if len(relevant) == 1 else 'none of the engines'} it would "
+                    "speak with has cloning enabled -- set cloning = true under its "
+                    "[voice.tts.remote.<name>] entry in config.toml and restart the brain, "
+                    "or it will speak with that engine's own voice instead"
+                )
         name = " ".join((display_name or "").split()) or self._free_name(
             pkg.display_name or pkg.identity_name or "Imported"
         )

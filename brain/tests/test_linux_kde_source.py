@@ -1,10 +1,11 @@
-"""Tests for brain.presence.desktop_bridge: the pure PresenceStateMachine's
-full transition table (no D-Bus needed), the _parse_payload helper, and
+"""Tests for brain.presence.sources.linux_kde: the _parse_payload helper and
 real integration tests against a live session bus (the KWin-telemetry
 server) and, where feasible, a faked ScreenSaver-like signal source
 standing in for the real org.freedesktop.ScreenSaver service, since
 claiming that well-known bus name ourselves isn't possible without actually
-being kwin_wayland. Skipped automatically where no session bus is available.
+being kwin_wayland. Skipped automatically where no session bus is
+available. See test_presence_state_machine.py for the neutral state machine
+and test_windows_presence.py for the Windows source.
 """
 
 from __future__ import annotations
@@ -17,100 +18,18 @@ import subprocess
 
 import pytest
 
-from brain.presence.desktop_bridge import (
-    DesktopPresenceBridge,
-    PresenceSignals,
-    PresenceState,
-    PresenceStateMachine,
+from brain.presence.placement import Rect, ScreenInfo, WindowState
+from brain.presence.sources.linux_kde import (
+    LinuxKdeDesktopSource,
     _parse_payload,
 )
-from brain.presence.placement import Rect, ScreenInfo, WindowState
+from brain.presence.state_machine import PresenceState
 
 HAS_SESSION_BUS = bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS"))
 HAS_LOGIN1_SESSION = (
     bool(os.environ.get("XDG_SESSION_ID"))
     and shutil.which("busctl") is not None
 )
-
-
-# --- PresenceStateMachine: full transition table (pure, no D-Bus) -----------
-
-
-def _signals(
-    *, screensaver=False, locked=False, idle_hint=False, seconds=0.0
-) -> PresenceSignals:
-    return PresenceSignals(
-        screensaver_active=screensaver,
-        locked_hint=locked,
-        idle_hint=idle_hint,
-        seconds_since_activity=seconds,
-    )
-
-
-@pytest.mark.asyncio
-async def test_starts_active():
-    machine = PresenceStateMachine(idle_after_s=600)
-    assert machine.state == PresenceState.ACTIVE
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "signals,expected",
-    [
-        (_signals(), PresenceState.ACTIVE),
-        (_signals(seconds=599), PresenceState.ACTIVE),
-        (_signals(seconds=601), PresenceState.IDLE),
-        (_signals(screensaver=True), PresenceState.AWAY),
-        (_signals(locked=True), PresenceState.AWAY),
-        (_signals(idle_hint=True), PresenceState.AWAY),
-        # Away takes priority over a simultaneous idle-timeout condition.
-        (_signals(screensaver=True, seconds=9999), PresenceState.AWAY),
-        (_signals(locked=True, screensaver=True), PresenceState.AWAY),
-    ],
-)
-async def test_full_transition_table(signals, expected):
-    machine = PresenceStateMachine(idle_after_s=600)
-    assert await machine.update(signals) == expected
-
-
-@pytest.mark.asyncio
-async def test_on_transition_fires_only_on_actual_state_change():
-    transitions = []
-
-    async def on_transition(old, new):
-        transitions.append((old, new))
-
-    machine = PresenceStateMachine(
-        idle_after_s=600, on_transition=on_transition
-    )
-    await machine.update(_signals())  # still Active, no transition
-    assert transitions == []
-
-    await machine.update(_signals(locked=True))  # Active -> Away
-    assert transitions == [(PresenceState.ACTIVE, PresenceState.AWAY)]
-
-    await machine.update(_signals(locked=True))  # still Away, no transition
-    assert transitions == [(PresenceState.ACTIVE, PresenceState.AWAY)]
-
-    await machine.update(_signals())  # Away -> Active
-    assert transitions == [
-        (PresenceState.ACTIVE, PresenceState.AWAY),
-        (PresenceState.AWAY, PresenceState.ACTIVE),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_idle_to_away_and_back_to_idle_not_active():
-    """Going Idle -> Away -> (signal clears) should land back on whatever
-    the idle-timeout condition alone implies (Idle), not jump straight to
-    Active just because the Away-specific signal cleared."""
-    machine = PresenceStateMachine(idle_after_s=600)
-    await machine.update(_signals(seconds=601))
-    assert machine.state == PresenceState.IDLE
-    await machine.update(_signals(locked=True, seconds=601))
-    assert machine.state == PresenceState.AWAY
-    await machine.update(_signals(seconds=601))
-    assert machine.state == PresenceState.IDLE
 
 
 # --- _parse_payload -----------------------------------------------------
@@ -163,7 +82,7 @@ async def test_service_receives_real_dbus_call_and_updates_presence():
     async def on_update(window, screens):
         received.append((window, screens))
 
-    bridge = DesktopPresenceBridge(
+    bridge = LinuxKdeDesktopSource(
         service_name, object_path, idle_after_s=600, on_update=on_update
     )
     run_task = asyncio.create_task(bridge._run_kwin_server())
@@ -238,7 +157,7 @@ async def test_fake_screensaver_signal_source_updates_presence():
         interface="org.freedesktop.ScreenSaver",
     )
 
-    import brain.presence.desktop_bridge as module
+    import brain.presence.sources.linux_kde as module
 
     original = module._SCREENSAVER_SERVICE
     module._SCREENSAVER_SERVICE = fake_addr
@@ -259,7 +178,7 @@ async def test_fake_screensaver_signal_source_updates_presence():
                 path=fake_addr.object_path,
             )
             with fake_router.filter(rule) as queue:
-                bridge = DesktopPresenceBridge(
+                bridge = LinuxKdeDesktopSource(
                     "org.deskmate.PresenceTest2",
                     "/org/deskmate/PresenceTest2",
                     idle_after_s=600,
@@ -333,7 +252,7 @@ async def test_real_login1_idle_hint_signal_updates_presence():
     )
     session_path = path_result.stdout.split('"')[1]
 
-    bridge = DesktopPresenceBridge(
+    bridge = LinuxKdeDesktopSource(
         "org.deskmate.Login1Test",
         "/org/deskmate/Login1Test",
         idle_after_s=600,

@@ -10,15 +10,33 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+/build/
+/dist/
 
 # Node tooling for the Admin app (type checking and formatting only; nothing is built)
 node_modules/
 
 # C++/Qt build output
 overlay/build/
+overlay/build_win/
+overlay/build_win_release/
 overlay/CMakeFiles/
 overlay/CMakeCache.txt
 overlay/.qmlls.ini
+
+# Windows end-user installer (deploy/windows/build_installer.ps1): downloaded
+# third-party pieces and the assembled, staged tree it builds from them --
+# both reproducible from pinned versions/hashes in the script, neither
+# belongs in git.
+deploy/windows/build_cache/
+deploy/windows/stage/
+deploy/windows/output/
+
+# aqtinstall's own log -- written to whatever directory it's run from
+# (repo root or deploy/windows, depending on where install.ps1/
+# overlay_toolchain_probe.ps1 was invoked from), not something this
+# project generates or controls the placement of.
+aqtinstall.log
 
 # Blender
 *.blend1
@@ -29,10 +47,3 @@ config.toml
 
 # Editor settings
 .vscode/
-agent_state_backup/
-
-# Reference material
-docs/LEARNINGS.md
-docs/IMPLEMENTATION_PLAN.md
-docs/plan/
-docs/SPIKE_OPENJARVIS.md

@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Window
 import QtMultimedia
 import Qt.labs.platform as Platform
-import org.kde.layershell as LayerShellQt
 import Deskmate
 
 Window {
@@ -14,27 +13,32 @@ Window {
     width: avatarWidth
     height: avatarHeight + headroom
     color: "transparent"
-    flags: Qt.FramelessWindowHint
+    // On Linux, SurfaceHost's LayerOverlay layer is what keeps this always on
+    // top of other windows; on Windows there is no such compositor layer, so
+    // Tool (off the taskbar/alt-tab) and WindowStaysOnTopHint do that job instead.
+    flags: Qt.FramelessWindowHint | (Qt.platform.os === "windows" ? (Qt.Tool | Qt.WindowStaysOnTopHint) : 0)
     visible: true
 
     // Backend objects, handed in from main.cpp as initial properties (typed, so qmllint can check them).
     required property IpcClient ipc
     required property AudioCapture audioCapture
     required property ShortcutManager shortcutManager
+    // Only handed in on Windows (see main.cpp) -- null everywhere else, where the
+    // Platform.SystemTrayIcon below is used directly instead.
+    property var trayIconManager: null
 
-    LayerShellQt.Window.layer: LayerShellQt.Window.LayerOverlay
-    LayerShellQt.Window.anchors: LayerShellQt.Window.AnchorTop | LayerShellQt.Window.AnchorLeft
-    // A negative exclusion zone tells the compositor this surface floats
-    // above other windows without reserving any screen space for itself.
-    LayerShellQt.Window.exclusionZone: -1
-    LayerShellQt.Window.keyboardInteractivity: interactive ? LayerShellQt.Window.KeyboardInteractivityOnDemand : LayerShellQt.Window.KeyboardInteractivityNone
+    SurfaceHost {
+        id: surfaceHost
+        window: root
+        marginLeft: Math.round(root.slideX)
+        marginTop: Math.max(0, Math.round(root.slideY) - root.headroom)
+        keyboardInteractive: root.interactive
+    }
     // Output-local position of the surface. The margins follow these, so
     // animating them is what makes the companion run to a new spot instead
     // of jumping there.
     property real slideX: 24
     property real slideY: 24
-    LayerShellQt.Window.margins.left: Math.round(slideX)
-    LayerShellQt.Window.margins.top: Math.max(0, Math.round(slideY) - headroom)
     // Where the avatar's top edge sits inside the window: the full headroom,
     // less whatever the screen's top edge cuts off when the avatar is parked there.
     readonly property int avatarOffsetY: Math.min(Math.round(slideY), headroom)
@@ -237,9 +241,6 @@ Window {
     WindowMaskHelper {
         id: maskHelper
     }
-    LayerShellScreenHelper {
-        id: layerShellScreen
-    }
     // What takes the clicks: the box around the body (and the interaction bar while it is open),
     // so a click anywhere else in the window reaches what is behind the companion. Before a model
     // has loaded and been measured there is no body to go by, so the whole avatar area takes them as
@@ -309,18 +310,18 @@ Window {
                 // within the virtual desktop -- but NOT `geometry` (reading
                 // it yields undefined). Subtracting that offset converts the
                 // daemon's global coordinates into this output's local
-                // margin offset. The output itself is switched through the
-                // C++ helper: the LayerShellQt attached `screen` property
-                // rejects any QML-side screen object with "Cannot assign
-                // QObject* to QScreen*", which aborted this whole function
-                // and left the avatar stuck faded out.
+                // margin offset. The output itself is switched through
+                // surfaceHost.moveToScreen(): the LayerShellQt attached
+                // `screen` property rejects any QML-side screen object with
+                // "Cannot assign QObject* to QScreen*", which aborted this
+                // whole function and left the avatar stuck faded out.
                 if (root.anchoredScreenName !== screens[i].name) {
                     // A layer-shell surface binds to its output when it is
                     // created, so switching outputs means destroying the
                     // surface (hide), pointing it at the new screen, and
                     // recreating it (show). Same-screen moves skip this.
                     root.visible = false;
-                    layerShellScreen.moveToScreen(root, screens[i].name);
+                    surfaceHost.moveToScreen(screens[i].name);
                     root.anchoredScreenName = screens[i].name;
                     root.slideTo(x - screens[i].virtualX, y - screens[i].virtualY, 0, false);
                     root.visible = true;
@@ -370,6 +371,18 @@ Window {
         showCompanion();
     }
 
+    // The brain sends plain filesystem paths (wav_path, asset_dir), not
+    // URLs. On Linux those are already "/..." so "file://" + path is a
+    // valid file:// URL. On Windows they come back as "D:\...\x" --
+    // backslashes and a drive letter make "file://" + path neither a
+    // valid URL nor a path QUrl can resolve on its own, so it must be
+    // normalized to forward slashes and given the third slash a drive
+    // letter needs ("file:///D:/...") before Qt will open it.
+    function localFileUrl(path) {
+        const normalized = path.replace(/\\/g, "/");
+        return normalized.charAt(0) === "/" ? "file://" + normalized : "file:///" + normalized;
+    }
+
     function playNextChunk() {
         const chunk = root.speechQueue.shift();
         if (!chunk)
@@ -387,7 +400,7 @@ Window {
             root.bubbleSentences = spoken;
         }
         avatar3d.controller.setVisemeTimeline(chunk.visemes || []);
-        speechPlayer.source = "file://" + chunk.wav_path;
+        speechPlayer.source = root.localFileUrl(chunk.wav_path);
         speechPlayer.play();
     }
 
@@ -558,6 +571,9 @@ Window {
             if (playbackState === MediaPlayer.StoppedState)
                 root.chunkOver();
         }
+        onErrorOccurred: function (error, errorString) {
+            console.warn("speech playback error:", error, errorString, "device:", speechOutput.device.description);
+        }
         onMediaStatusChanged: {
             // later, as the player is still in the middle of reporting this one
             if (mediaStatus === MediaPlayer.InvalidMedia)
@@ -581,6 +597,29 @@ Window {
             if (screens[i].name === name)
                 return screens[i];
         return null;
+    }
+
+    // On Windows, Qt's QScreen::name() is the monitor's own friendly name
+    // (e.g. "XZ322QU S (1)"), never the daemon's Win32 device path (e.g.
+    // "\\.\DISPLAY1") that brain/presence/sources/windows.py reports -- the
+    // two naming schemes never match, so every placement fell through every
+    // screenByName()/applyPosition() lookup in this file as "unknown screen"
+    // and the window never moved off its initial spot. Translating brain's
+    // name to Qt's own name, once, right where a position message comes in,
+    // keeps every other name comparison below correct unchanged. The
+    // daemon's x/y are already global virtual-desktop coordinates, so
+    // containment within a screen's own global rect identifies the right
+    // output just as reliably as a name match would.
+    function resolveScreenName(x, y, screenName) {
+        if (Qt.platform.os !== "windows")
+            return screenName;
+        const screens = Application.screens;
+        for (let i = 0; i < screens.length; ++i) {
+            const s = screens[i];
+            if (x >= s.virtualX && x < s.virtualX + s.width && y >= s.virtualY && y < s.virtualY + s.height)
+                return s.name;
+        }
+        return screenName;
     }
 
     // Returns false when the run can't be staged (first placement, hidden,
@@ -793,7 +832,7 @@ Window {
                 idleBehaviors.libraryClips = current.library_clips || ({});
                 avatar3d.pivotHeight = ((current.bounds && current.bounds.height_m) || 0) * 0.45;
                 avatar3d.fitScale = (current.bounds && current.bounds.fit_scale) || 1;
-                root.currentLookPath = "file://" + assetDir + "/" + current.glb_filename;
+                root.currentLookPath = root.localFileUrl(assetDir + "/" + current.glb_filename);
             }
             if (config.shortcuts) {
                 root.shortcutManager.registerToggleInteraction(config.shortcuts.toggle_interaction);
@@ -809,6 +848,7 @@ Window {
         }
 
         function onPositionChanged(x, y, screenName, durationMs, hiddenFlag) {
+            screenName = root.resolveScreenName(x, y, screenName);
             // Moving across monitors triggers a 200ms fade-out, re-anchor,
             // 200ms fade-in sequence to avoid compositor re-map flicker.
             // Same-screen moves slide over duration_ms.
@@ -887,7 +927,7 @@ Window {
                 idleBehaviors.libraryClips = current.library_clips || ({});
                 avatar3d.pivotHeight = ((current.bounds && current.bounds.height_m) || 0) * 0.45;
                 avatar3d.fitScale = (current.bounds && current.bounds.fit_scale) || 1;
-                root.currentLookPath = "file://" + root.deskmateDataDir + "/" + current.glb_filename;
+                root.currentLookPath = root.localFileUrl(root.deskmateDataDir + "/" + current.glb_filename);
             }
         }
 
@@ -923,8 +963,10 @@ Window {
     // companion back when it is hidden, and to talk to it or quit.
     Platform.SystemTrayIcon {
         id: tray
-        visible: true
-        icon.name: "face-smile"
+        // Windows uses the native trayIconManager below instead -- Qt.labs.platform's own
+        // context menu does not reliably appear there on right-click.
+        visible: Qt.platform.os !== "windows"
+        icon.source: "qrc:/qt/qml/Deskmate/assets/icons/robot.png"
         tooltip: root.taskDescription === "" ? root.line("tray.name") : root.planPercent >= 0 ? root.line("tray.working_plan", {
             percent: root.planPercent
         }) : root.line("tray.working")
@@ -961,6 +1003,71 @@ Window {
                 onTriggered: Qt.exit(3)
             }
         }
+    }
+
+    // Windows' own native tray icon (TrayIconManager, main.cpp) -- same menu contents and
+    // behavior as the Platform.SystemTrayIcon above, kept in sync via the bindings below.
+    // trayIconManager is null on every other platform, so all of this is a no-op there.
+    Connections {
+        target: root.trayIconManager
+        function onActivated() {
+            root.showCompanion();
+        }
+        function onShowRequested() {
+            root.showCompanion();
+        }
+        function onTalkToggleRequested() {
+            root.showCompanion();
+            root.interactive = !root.interactive;
+        }
+        function onStopRequested() {
+            root.ipc.sendTaskCancel();
+        }
+        function onQuitRequested() {
+            Qt.exit(3);
+        }
+    }
+    Binding {
+        target: root.trayIconManager
+        property: "tooltip"
+        value: root.taskDescription === "" ? root.line("tray.name") : root.planPercent >= 0 ? root.line("tray.working_plan", {
+            percent: root.planPercent
+        }) : root.line("tray.working")
+        when: root.trayIconManager !== null
+    }
+    Binding {
+        target: root.trayIconManager
+        property: "showText"
+        value: root.line("tray.show")
+        when: root.trayIconManager !== null
+    }
+    Binding {
+        target: root.trayIconManager
+        property: "talkText"
+        value: root.line(root.interactive ? "tray.close_input" : "tray.talk")
+        when: root.trayIconManager !== null
+    }
+    Binding {
+        target: root.trayIconManager
+        property: "stopVisible"
+        value: root.taskDescription !== ""
+        when: root.trayIconManager !== null
+    }
+    Binding {
+        target: root.trayIconManager
+        property: "stopText"
+        value: root.line(root.taskCount > 1 ? "tray.stop_all" : root.planPercent >= 0 ? "tray.stop_plan" : "tray.stop", {
+            task: root.taskDescription,
+            percent: root.planPercent,
+            count: root.taskCount
+        })
+        when: root.trayIconManager !== null
+    }
+    Binding {
+        target: root.trayIconManager
+        property: "quitText"
+        value: root.line("tray.quit")
+        when: root.trayIconManager !== null
     }
 
     Timer {

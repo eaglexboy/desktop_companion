@@ -218,7 +218,7 @@ def rig(tmp_path):
     )
     store = TaskStore(tmp_path / "state.db")
     capacity = InferenceCapacityGovernor({LOCAL: Backend(2, lend=True)})
-    catalog = SkillCatalog(lambda: settings, states)
+    catalog = SkillCatalog(lambda: settings, states, available=lambda: True)
     runtime = FakeRuntime()
     questions = []
     answer = {"decision": "allow_once"}
@@ -279,6 +279,7 @@ def rig(tmp_path):
         on_finished=on_finished,
         on_notice=on_notice,
         grant_for=grant_for,
+        available=lambda: True,
     )
     yield SimpleNamespace(
         notices=notices,
@@ -1003,6 +1004,19 @@ def test_importing_a_directory_that_is_itself_a_skill_works(
 ):
     from brain.skills import importer
 
+    # main()'s own install() call uses the real wsl2_allowed() default (no
+    # --wsl2 flag), which reads brain.config.get_settings() -- stub that
+    # rather than requiring a real config.toml on the test machine.
+    settings = Settings.model_validate(
+        {
+            "storage": {
+                "workspace_dir": str(tmp_path / "ws"),
+                "deploy_dir": str(tmp_path / "deploy"),
+            },
+            "llm": {"local": {"base_url": "http://x", "model": "m"}},
+        }
+    )
+    monkeypatch.setattr("brain.config.get_settings", lambda: settings)
     src = tmp_path / "one"
     src.mkdir()
     (src / "SKILL.md").write_text("---\nname: one\ndescription: x\n---\nbody\n")
@@ -1326,7 +1340,7 @@ async def test_a_long_result_of_a_plan_task_goes_to_a_file_the_next_task_is_told
     by_goal = {t.goal: t for t in rig.store.plan_tasks(plan_id)}
     first = by_goal["do a"]
     path = first.summary.split("the file ")[1].rstrip(")")
-    assert Path(path).read_text() == "line\n" * 400
+    assert Path(path).read_text(encoding="utf-8") == "line\n" * 400
     assert path in "".join(m["content"] for m in rig.script.prompts[-1])
     assert "(all of it is in the file" in by_goal["do b"].summary
 
@@ -1583,7 +1597,7 @@ async def test_a_long_output_is_saved_whole_and_the_helper_told_how_to_read_it(
     area = (
         Path(rig.settings.storage.workspace_dir) / "agent_tasks" / task.task_id
     )
-    assert (area / "outputs" / "step-3.txt").read_text() == long
+    assert (area / "outputs" / "step-3.txt").read_text(encoding="utf-8") == long
     assert not (area / "scratch").exists()  # gone when the task ended
 
 
@@ -1678,7 +1692,7 @@ async def test_the_end_of_a_task_reports_its_answer_and_file(rig):
     told = rig.finished[-1]
     assert told.summary == "Short."
     assert told.report.openable
-    assert told.report.path.endswith(f"{task.task_id}/answer.md")
+    assert Path(told.report.path).parts[-2:] == (task.task_id, "answer.md")
 
 
 async def test_the_reply_limit_is_the_configured_one(rig):
@@ -1867,7 +1881,7 @@ async def test_a_long_summary_is_written_again_once_and_the_long_one_kept(rig):
     asked = rig.script.prompts[-1][-1]["content"]
     assert "150 words" in asked and long in asked
     ended = rig.finished[-1].report
-    assert long in Path(ended.path).read_text()
+    assert long in Path(ended.path).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -1910,7 +1924,7 @@ async def test_a_digest_far_from_its_length_is_written_again(rig, words):
     asked = rig.script.prompts[-1][-1]["content"]
     assert f"{words} words" in asked and first in asked
     ended = rig.finished[-1].report
-    assert len(Path(ended.path).read_text().split()) == 600
+    assert len(Path(ended.path).read_text(encoding="utf-8").split()) == 600
 
 
 @pytest.mark.parametrize(

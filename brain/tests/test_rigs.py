@@ -15,8 +15,9 @@ import pytest
 from blender import animation_library as al
 from blender import rigs
 from brain.appearance import models
+from brain.appearance.blender_locate import find_blender
 
-BLENDER = shutil.which("blender")
+BLENDER = find_blender("blender")
 
 CC_NAMES = [
     "RL_BoneRoot",

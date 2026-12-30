@@ -313,7 +313,7 @@ def validate(data, origin: str = "<profile>") -> Profile:
 
 def load_file(path: Path) -> Profile:
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ProfileError(f"{path}: cannot be read ({exc})") from None
     return validate(data, str(path))

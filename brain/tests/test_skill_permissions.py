@@ -65,6 +65,8 @@ class User:
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    if os.name == "nt":  # expanduser() reads USERPROFILE here, not HOME
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
     for folder in ("skill", "docs/inner", "other", ".ssh", "state"):
         (tmp_path / folder).mkdir(parents=True)
     (tmp_path / "skill" / "SKILL.md").write_text("one")
@@ -351,9 +353,16 @@ async def test_a_skill_that_changed_is_asked_about_again(home, change):
     elif change == "add":
         (home / "skill" / "run.py").write_text("")
     elif change == "executable":
+        if os.name == "nt":
+            pytest.skip("Windows has no POSIX executable bit to flip")
         file.chmod(0o755)
     else:
-        os.symlink("/etc", home / "skill" / "elsewhere")
+        try:
+            os.symlink("/etc", home / "skill" / "elsewhere")
+        except OSError as exc:
+            pytest.skip(
+                f"cannot create a symlink here without extra rights: {exc}"
+            )
     with pytest.raises(PermissionDenied):
         await broker.authorize(skill, access)
     assert "permission.outdated" in user.events()
@@ -406,7 +415,10 @@ async def test_a_link_is_asked_about_as_where_it_leads(home):
     user = User(ALWAYS_ALLOW)
     broker, skill = make(home, user)
     link = home / "docs" / "link"
-    link.symlink_to(home / "other")
+    try:
+        link.symlink_to(home / "other")
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here without extra rights: {exc}")
     policy = await broker.authorize(skill, Access(read_paths=(link,)))
     assert str(home / "other") in user.asked[0]["lines"][0]
     assert policy.read_paths == (home / "other",)
@@ -419,7 +431,10 @@ async def test_a_link_is_asked_about_as_where_it_leads(home):
 
 
 def test_an_approved_path_that_has_since_moved_is_refused_by_the_sandbox(home):
-    (home / "link").symlink_to(home / "other")
+    try:
+        (home / "link").symlink_to(home / "other")
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here without extra rights: {exc}")
     policy = SandboxPolicy(read_paths=(home / "link",), resolved=True)
     with pytest.raises(SandboxPolicyError, match="no longer leads"):
         build_argv(["true"], policy, bwrap="bwrap")
@@ -499,9 +514,10 @@ def test_only_the_socket_answers_and_only_the_runner_to_be_asks():
     root = Path(brain.__file__).parent
     uses = {
         name: sorted(
-            str(p.relative_to(root))
+            p.relative_to(root).as_posix()
             for p in root.rglob("*.py")
-            if "tests" not in p.parts and re.search(pattern, p.read_text())
+            if "tests" not in p.parts
+            and re.search(pattern, p.read_text(encoding="utf-8"))
         )
         for name, pattern in (
             ("answers", r"approvals\.answer\(|desk\.answer\("),

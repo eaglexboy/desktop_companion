@@ -98,7 +98,14 @@ def user_folder(key: str, home: Path | None = None) -> str:
         text = ""
     found = re.search(rf'^XDG_{key}_DIR="(.*)"', text, re.MULTILINE)
     if found:
-        return found[1].replace("$HOME", str(home))
+        value = found[1]
+        if value.startswith("$HOME"):
+            # user-dirs.dirs always uses "/", whatever this host does; let
+            # Path join the rest onto `home` properly instead of leaving a
+            # literal "/" stuck to a Windows-style path.
+            rest = value[len("$HOME") :].lstrip("/")
+            return str(home / rest) if rest else str(home)
+        return value
     return str(home / _FALLBACK[key])
 
 

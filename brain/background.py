@@ -19,6 +19,7 @@ from brain.personality.reflect import (
     maybe_trigger_autonomous_redesign,
     run_reflection,
 )
+from brain.presence.state_machine import PresenceState
 
 logger = logging.getLogger("deskmate.main")
 
@@ -123,3 +124,32 @@ async def _gc_loop(state: AppState) -> None:
                     pass  # already gone, or a permissions race -- not worth logging every tick
         except Exception:
             logger.exception("voice cache GC iteration failed")
+
+
+async def _tts_keep_warm_loop(state: AppState) -> None:
+    """Keeps the remote speech engines warm: after `voice.tts.keep_warm_s` of
+    silence, sends each one the same throwaway request the return greeting uses.
+    Skipped while the user is away (the return warm-up covers that) and while the
+    pool has spoken recently. A failed warm-up is only logged; the real request
+    decides whether an engine is down."""
+    while True:
+        interval = state.settings.voice.tts.keep_warm_s
+        if interval <= 0:
+            await asyncio.sleep(30.0)
+            continue
+        pool = state.tts_pool
+        await asyncio.sleep(max(1.0, interval - pool.idle_s()))
+        try:
+            pool = state.tts_pool
+            bridge = state.desktop_bridge
+            away = bridge is not None and bridge.state == PresenceState.AWAY
+            if (
+                pool.has_remote
+                and not away
+                and pool.idle_s() >= state.settings.voice.tts.keep_warm_s
+            ):
+                await pool.warm_up(
+                    state.settings.voice_cache_dir / "_keepwarm.wav"
+                )
+        except Exception:
+            logger.exception("TTS keep-warm iteration failed")

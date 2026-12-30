@@ -1,0 +1,20 @@
+/* Resources page, "Sidecars" panel (static/js/sidecars.js). Reuses .cfg-fields/.cfg-field/.cfg-bar
+   from config.css, .reasoning-note from thinking.css and table.t from components.css. */
+#rsSidecars .primary {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+#rsSidecars button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#rsSidecars .reasoning-note.bad {
+  color: var(--bad);
+}
+
+#rsSidecars table.t {
+  margin-bottom: 0.75rem;
+}

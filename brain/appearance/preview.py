@@ -126,7 +126,7 @@ class PreviewStore:
                 settings.ensure_dirs()
                 build_dir.mkdir(parents=True, exist_ok=True)
                 spec_path = build_dir / "spec.json"
-                spec_path.write_text(spec.model_dump_json())
+                spec_path.write_text(spec.model_dump_json(), encoding="utf-8")
                 out_glb = build_dir / "look.glb"
                 override_path = None
                 if settings_override is not None:

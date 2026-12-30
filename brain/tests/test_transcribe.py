@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from brain.skills.transcribe import (
@@ -53,6 +55,8 @@ def test_resolve_audio_takes_only_existing_audio_by_full_path(
     notes = tmp_path / "notes.txt"
     notes.write_text("not audio")
     monkeypatch.setenv("HOME", str(tmp_path))
+    if os.name == "nt":  # expanduser() reads USERPROFILE here, not HOME
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
     assert resolve_audio(str(audio)) == audio
     assert resolve_audio(f" '{audio}' ") == audio
     assert resolve_audio("~/Meeting.mp3") == audio
@@ -64,10 +68,16 @@ def test_write_transcript_replaces_a_link_instead_of_following_it(tmp_path):
     audio = _audio(tmp_path)
     victim = tmp_path / "victim"
     victim.write_text("keep")
-    (tmp_path / "Meeting.mp3.transcript.txt").symlink_to(victim)
+    try:
+        (tmp_path / "Meeting.mp3.transcript.txt").symlink_to(victim)
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here without extra rights: {exc}")
     saved = write_transcript(audio, "hello")
-    assert saved.read_text() == "hello\n" and not saved.is_symlink()
-    assert victim.read_text() == "keep"
+    assert (
+        saved.read_text(encoding="utf-8") == "hello\n"
+        and not saved.is_symlink()
+    )
+    assert victim.read_text(encoding="utf-8") == "keep"
 
 
 async def test_transcribe_file_saves_words_and_nothing_for_silence(tmp_path):
@@ -75,7 +85,7 @@ async def test_transcribe_file_saves_words_and_nothing_for_silence(tmp_path):
     assert await transcribe_file(_Recognizer("  "), audio) == ("", None)
     assert not (tmp_path / "Meeting.mp3.transcript.txt").exists()
     text, saved = await transcribe_file(_Recognizer(" hi "), audio)
-    assert text == "hi" and saved.read_text() == "hi\n"
+    assert text == "hi" and saved.read_text(encoding="utf-8") == "hi\n"
 
 
 async def test_transcribe_file_returns_the_words_when_it_cannot_save(

@@ -19,7 +19,6 @@ stopped too.
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import ipaddress
 import json
 import os
@@ -237,6 +236,8 @@ class IsolatedNetwork:
             ) from exc
 
     async def _attach(self) -> None:
+        import fcntl  # Linux-only sandbox network; not imported at module level (Windows)
+
         info = b""
         while not info.rstrip().endswith(b"}"):
             chunk = await _readable(self._info)
@@ -247,7 +248,7 @@ class IsolatedNetwork:
         # bwrap names the child before it has finished setting up its user
         # namespace; entered too early, we would have no rights in it.
         uid_map = Path(f"/proc/{pid}/uid_map")
-        while not uid_map.read_text().strip():
+        while not uid_map.read_text(encoding="utf-8").strip():
             await asyncio.sleep(0.005)
         net = self._own(os.open(f"/proc/{pid}/ns/net", os.O_RDONLY))
         user = self._own(fcntl.ioctl(net, _NS_GET_USERNS))

@@ -20,7 +20,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from brain.skills import hub_clawhub, importer, needs, updates
+from brain.skills import hub_clawhub, importer, needs, needs_linux, updates
+from brain.skills.sandbox import sandbox_available
 
 SESSION_TTL_S = 900.0
 MAX_SESSIONS = 3
@@ -160,12 +161,16 @@ class SkillImporter:
         fetch: Callable[..., str] = importer.fetch_git,  # (url, into[, ref])
         hub: hub_clawhub.ClawHub | None = None,
         remote: Callable[[str], str] = updates.ls_remote,
+        available: Callable[[], bool] = sandbox_available,
+        wsl2_allowed: Callable[[], bool] = needs_linux.wsl2_allowed,
     ) -> None:
         self._remote = remote
         self._hub = hub or hub_clawhub.ClawHub()
         self._dest = dest
         self._clock = clock
         self._fetch = fetch
+        self._available = available
+        self._wsl2_allowed = wsl2_allowed
         self._sessions: dict[str, _Session] = {}
         self._lock = threading.Lock()  # one fetch or install at a time
 
@@ -314,7 +319,10 @@ class SkillImporter:
             if old is not None:
                 # What is installed already is the point of an update, not an obstacle.
                 info = importer.inspect_skill(
-                    d, directory / "no-such-skills-dir", source=old.source
+                    d,
+                    directory / "no-such-skills-dir",
+                    source=old.source,
+                    wsl2_allowed=self._wsl2_allowed,
                 )
                 info["category"] = str(old.prov.get("category") or "")
                 info["update"] = _update_facts(old, d, info)
@@ -331,7 +339,9 @@ class SkillImporter:
                         status="refused", reason="nothing in it has changed"
                     )
             else:
-                info = importer.inspect_skill(d, dest, source=label)
+                info = importer.inspect_skill(
+                    d, dest, source=label, wsl2_allowed=self._wsl2_allowed
+                )
                 info["category"] = (
                     d.parent.relative_to(root).as_posix()
                     if d != root and d.parent != root
@@ -557,6 +567,11 @@ class SkillImporter:
         """Installs the chosen skills one after another. A pick is
         `{id, with_scripts, accept_findings, force}`; one that fails does not
         stop the rest."""
+        if not self._available():
+            raise ImportRefused(
+                "skills cannot run on this computer yet (needs Linux and bwrap), "
+                "so none can be installed"
+            )
         if not picks or len(picks) > MAX_PICKS:
             raise ImportRefused(f"choose between 1 and {MAX_PICKS} skills")
         with self._lock:
@@ -621,6 +636,7 @@ class SkillImporter:
                                 _repo_readme(session.directory, directory)
                             )
                         ),
+                        wsl2_allowed=self._wsl2_allowed,
                     )
                 except (OSError, ValueError) as exc:
                     results.append(

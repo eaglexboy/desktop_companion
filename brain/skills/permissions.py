@@ -107,6 +107,13 @@ class Subject:
     skill_id: str  # "<source>/<name>"
     tier: str
     directory: Path
+    # docs/ADR_WINDOWS_PORT.md §2.5, phase 9: set by runtime.py's own
+    # subject() from needs_linux.classify(), never computed here -- this
+    # module has no view of a skill's instructions or files, only that a
+    # run asking about one may need to route to WSL2 instead of the native
+    # sandbox. False everywhere off Windows (classify() still runs, but
+    # nothing downstream reads this field there).
+    needs_linux: bool = False
 
 
 @dataclass(frozen=True)

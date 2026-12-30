@@ -8,8 +8,10 @@ real `piper` binary when it's on PATH.
 from __future__ import annotations
 
 import base64
+import io
 import os
 import shutil
+import wave
 from pathlib import Path
 
 import httpx
@@ -29,6 +31,21 @@ HAS_PIPER = shutil.which("piper") is not None
 
 def _mock_transport(handler) -> httpx.MockTransport:
     return httpx.MockTransport(handler)
+
+
+def _wav() -> bytes:
+    """A minimal real WAV clip -- tts_remote.py's own _require_wav() now rejects
+    anything else, so a mocked engine response must be one of these, not an
+    arbitrary placeholder, everywhere a test exercises TTSServeBackend/
+    GenericOpenAITTSBackend.synthesize() asking for "wav" (test_personality_profiles.py
+    already has the identical helper for the same reason)."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00")
+    return buf.getvalue()
 
 
 class _ScriptedBackend(TTSBackend):
@@ -283,7 +300,7 @@ def _tts_serve_entry(**overrides) -> TTSRemoteEntry:
 
 @pytest.mark.asyncio
 async def test_tts_serve_decodes_and_writes_real_response_shape(tmp_path):
-    fake_wav_bytes = b"RIFF....WAVEfmt "
+    fake_wav_bytes = _wav()
     encoded = base64.b64encode(fake_wav_bytes).decode()
     captured_payload = {}
 
@@ -315,6 +332,54 @@ async def test_tts_serve_decodes_and_writes_real_response_shape(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_tts_serve_rejects_a_non_wav_response(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"audio_base64": base64.b64encode(b"not a wav file").decode()},
+        )
+
+    backend = TTSServeBackend(_tts_serve_entry())
+    backend._http = httpx.AsyncClient(
+        base_url="http://testserver", transport=_mock_transport(handler)
+    )
+
+    out_wav = tmp_path / "out.wav"
+    with pytest.raises(RuntimeError, match="not a valid WAV"):
+        await backend.synthesize("hi", out_wav)
+    assert not out_wav.exists()
+
+
+@pytest.mark.asyncio
+async def test_pool_falls_back_to_local_when_a_remote_returns_a_broken_wav(
+    tmp_path,
+):
+    """The real case this guards against: a remote engine (e.g. a flaky
+    Pocket TTS instance) answers 200 with a truncated/corrupt body. Before
+    tts_remote.py validated the bytes, TTSPool read that as success and
+    shipped the broken file on to lip-sync/the overlay, which has no way
+    back to TTSPool's own failover by the time its MediaPlayer discovers
+    the file won't decode."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"audio_base64": base64.b64encode(b"not a wav file").decode()},
+        )
+
+    remote = TTSServeBackend(_tts_serve_entry())
+    remote._http = httpx.AsyncClient(
+        base_url="http://testserver", transport=_mock_transport(handler)
+    )
+    local = _ScriptedBackend()
+    pool = TTSPool([("vox", remote)], local)
+
+    name = await pool.synthesize("hi", tmp_path / "out.wav")
+    assert name == "local"
+    assert local.calls == ["hi"]
+
+
+@pytest.mark.asyncio
 async def test_tts_serve_merges_config_and_call_params(tmp_path):
     captured_payload = {}
 
@@ -322,7 +387,7 @@ async def test_tts_serve_merges_config_and_call_params(tmp_path):
         import json
 
         captured_payload.update(json.loads(request.content))
-        encoded = base64.b64encode(b"x").decode()
+        encoded = base64.b64encode(_wav()).decode()
         return httpx.Response(
             200,
             json={
@@ -399,7 +464,7 @@ def _openai_entry(**overrides) -> TTSRemoteEntry:
 
 @pytest.mark.asyncio
 async def test_generic_openai_writes_raw_response_bytes(tmp_path):
-    raw_audio = b"RAW_AUDIO_BYTES_NOT_JSON"
+    raw_audio = _wav()
     captured_payload = {}
     captured_headers = {}
 
@@ -427,6 +492,24 @@ async def test_generic_openai_writes_raw_response_bytes(tmp_path):
     assert captured_payload["voice"] == "alloy"
     assert captured_payload["response_format"] == "wav"
     assert captured_headers["authorization"] == "Bearer secret-key"
+
+
+@pytest.mark.asyncio
+async def test_generic_openai_rejects_a_non_wav_response_when_wav_was_asked_for(
+    tmp_path,
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"not a wav file")
+
+    backend = GenericOpenAITTSBackend(_openai_entry())
+    backend._http = httpx.AsyncClient(
+        base_url="http://testserver", transport=_mock_transport(handler)
+    )
+
+    out_wav = tmp_path / "out.wav"
+    with pytest.raises(RuntimeError, match="not a valid WAV"):
+        await backend.synthesize("hi", out_wav)
+    assert not out_wav.exists()
 
 
 @pytest.mark.asyncio
@@ -582,7 +665,7 @@ async def test_tts_serve_voice_sample_replaces_seed(tmp_path):
             )
         seen.update(json.loads(request.content))
         return httpx.Response(
-            200, json={"audio_base64": base64.b64encode(b"x").decode()}
+            200, json={"audio_base64": base64.b64encode(_wav()).decode()}
         )
 
     entry = TTSRemoteEntry(
@@ -627,7 +710,7 @@ async def test_tts_serve_sends_reference_text_only_where_listed(
             return capabilities
         seen.append(json.loads(request.content))
         return httpx.Response(
-            200, json={"audio_base64": base64.b64encode(b"x").decode()}
+            200, json={"audio_base64": base64.b64encode(_wav()).decode()}
         )
 
     entry = TTSRemoteEntry(
@@ -652,7 +735,7 @@ async def test_tts_serve_asks_for_capabilities_once_until_a_422(tmp_path):
             return httpx.Response(200, json={"parameters": []})
         return httpx.Response(
             status.pop(0),
-            json={"audio_base64": base64.b64encode(b"x").decode()},
+            json={"audio_base64": base64.b64encode(_wav()).decode()},
         )
 
     backend = TTSServeBackend(TTSRemoteEntry(base_url="http://t"))
@@ -683,7 +766,7 @@ async def test_tts_serve_seed_used_without_sample(tmp_path):
     def handler(request):
         seen.update(json.loads(request.content))
         return httpx.Response(
-            200, json={"audio_base64": base64.b64encode(b"x").decode()}
+            200, json={"audio_base64": base64.b64encode(_wav()).decode()}
         )
 
     backend = TTSServeBackend(TTSRemoteEntry(base_url="http://t"))
@@ -725,3 +808,14 @@ async def test_warm_up_pings_remotes_without_cooling_a_failing_one(tmp_path):
     # A failed warm-up is not a verdict on the remote: it is still tried first.
     await pool.synthesize("real", tmp_path / "o.wav")
     assert bad.calls == ["Hi.", "real"] and local.calls == ["real"]
+
+
+async def test_idle_clock_resets_on_speech_and_warm_up(tmp_path):
+    pool = TTSPool([("a", _ScriptedBackend())], _ScriptedBackend())
+    pool._last_used -= 500
+    assert pool.idle_s() >= 500
+    await pool.synthesize("real", tmp_path / "o.wav")
+    assert pool.idle_s() < 5
+    pool._last_used -= 500
+    await pool.warm_up(tmp_path / "w.wav")
+    assert pool.idle_s() < 5

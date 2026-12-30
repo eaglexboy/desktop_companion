@@ -13,7 +13,7 @@ Each client (a status page instance) has its own token, so one can be revoked wi
 The sidecar keeps only a hash of each token. The full contract, and how to write a sidecar of your own
 for an OS or device this one does not cover, is docs/SPEC_RESOURCE_SIDECAR.md. Standard library only
 (plus psutil for that backend); it needs status_page/__init__.py, resources_collect.py and this file,
-and Python 3.11+.
+brain/{__init__,constants,logsetup}.py, and Python 3.11+.
 """
 
 from __future__ import annotations
@@ -44,7 +44,18 @@ from status_page.resources_collect import (
 )
 
 PROTOCOL_VERSION = 1
-CACHE_S = 5.0  # a second request this soon gets the same answer, so a busy caller cannot hammer docker or nvidia-smi
+# Just under status_page/resources.py's own DEFAULT_INTERVAL_S (30.0, the
+# Admin app's real polling cadence): a regular 30s poll almost always finds
+# the previous one's answer still fresh, so it gets this sidecar's cached
+# response instead of a fresh collector.collect()/system() recompute --
+# confirmed live, that recompute regularly took 3-7+ seconds on a machine
+# with an NVIDIA GPU (read_gpu() shells out to nvidia-smi twice), close
+# enough to a caller's own request timeout to cause real, repeatable
+# "TimeoutError: timed out" failures when every single poll paid that cost.
+# 5.0 (shorter than any real caller's actual polling interval) meant caching
+# here never helped the one caller that matters, only an unrealistically
+# busy one asking several times a second.
+CACHE_S = 25.0
 CLIENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
@@ -183,7 +194,7 @@ def parse_config(raw: dict) -> AgentConfig:
 
 def load_config(path: Path) -> AgentConfig:
     try:
-        raw = tomllib.loads(path.read_text())
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"cannot read {path}: {exc}") from exc
     return parse_config(raw)
@@ -265,6 +276,9 @@ def make_server(cfg: AgentConfig) -> ThreadingHTTPServer:
 
 
 def main() -> None:
+    from brain.logsetup import configure_logging
+
+    configure_logging("resources-agent")
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("--config", type=Path, help="the sidecar's TOML config")
     parser.add_argument(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 
 import pytest
@@ -73,7 +74,10 @@ def test_the_store_is_private_validates_and_hides_secrets(tmp_path):
     store = SkillEnvStore(path)
     store.set("s/demo", "FIRECRAWL_API_KEY", "fc-123")
     store.set("s/demo", "FIRECRAWL_API_URL", "http://localhost:3002")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if (
+        os.name != "nt"
+    ):  # Windows has no POSIX mode bits to check (ADR_WINDOWS_PORT.md 2.6)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     needs = [
         {
             "name": "FIRECRAWL_API_KEY",

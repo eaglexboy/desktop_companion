@@ -33,6 +33,17 @@ The SKILL.md format implemented in brain/skills/agentskills.py follows this
 open standard. No specification text or code is copied.
 
 --------------------------------------------------------------------------
+Tabler Icons
+  https://tabler.io/icons
+  Copyright (c) 2020-2026 Paweł Kuna
+  Licensed under the MIT License
+  https://github.com/tabler/tabler-icons/blob/main/LICENSE
+
+overlay/assets/icons/robot.png and robot.ico are recolored, rasterized
+renders of Tabler's "robot" icon (icons-tabler-outline/icon-tabler-robot.svg),
+used as the companion's taskbar/tray icon.
+
+--------------------------------------------------------------------------
 Third-party skills installed at runtime (via brain.skills.importer) remain the
 work of their authors under their own licenses. The importer copies each
 skill's LICENSE files and records its origin and commit in a `.source` file.

@@ -117,7 +117,13 @@ class LocalLLMClient(LLMClient):
     def __init__(self, config: LLMLocalConfig) -> None:
         self._config = config
         self._http = httpx.AsyncClient(
-            base_url=config.base_url, timeout=config.timeout_s
+            base_url=config.base_url,
+            timeout=config.timeout_s,
+            headers=(
+                {"Authorization": f"Bearer {config.api_key}"}
+                if config.api_key
+                else {}
+            ),
         )
         self._no_json_mode = False  # learned from the server's refusal
 

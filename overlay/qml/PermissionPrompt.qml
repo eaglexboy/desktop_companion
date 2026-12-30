@@ -10,7 +10,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
-import org.kde.layershell as LayerShellQt
 import Deskmate
 
 Window {
@@ -82,32 +81,37 @@ Window {
     width: 380
     height: body.height
     color: "transparent"
-    flags: Qt.FramelessWindowHint
+    // See Main.qml's flags line: Tool | WindowStaysOnTopHint is the Windows
+    // stand-in for the always-on-top LayerOverlay layer SurfaceHost sets on Linux.
+    flags: Qt.FramelessWindowHint | (Qt.platform.os === "windows" ? (Qt.Tool | Qt.WindowStaysOnTopHint) : 0)
     transientParent: null
     visible: current !== null && !suspended
 
-    LayerShellQt.Window.layer: LayerShellQt.Window.LayerOverlay
-    LayerShellQt.Window.anchors: LayerShellQt.Window.AnchorTop | LayerShellQt.Window.AnchorLeft
-    LayerShellQt.Window.exclusionZone: -1
-    LayerShellQt.Window.keyboardInteractivity: LayerShellQt.Window.KeyboardInteractivityNone
-    LayerShellQt.Window.margins.left: Math.round(Math.min(Math.max(avatarLeft + (avatarWidth - width) / 2, 0), Math.max(outputWidth - width, 0)))
-    LayerShellQt.Window.margins.top: Math.round(above ? avatarTop - height - gap : Math.max(0, Math.min(avatarTop + avatarHeight + gap, outputHeight - height)))
-
-    LayerShellScreenHelper {
-        id: layerShellScreen
+    SurfaceHost {
+        id: surfaceHost
+        window: prompt
+        marginLeft: Math.round(Math.min(Math.max(prompt.avatarLeft + (prompt.avatarWidth - prompt.width) / 2, 0), Math.max(prompt.outputWidth - prompt.width, 0)))
+        marginTop: Math.round(prompt.above ? prompt.avatarTop - prompt.height - prompt.gap : Math.max(0, Math.min(prompt.avatarTop + prompt.avatarHeight + prompt.gap, prompt.outputHeight - prompt.height)))
     }
 
+    // Moves the surface to its new output BEFORE the geometry properties
+    // change -- same order Main.qml's own re-homing uses for the avatar
+    // itself (and SpeechBubble.qml's own place(), same reason): changing
+    // avatarLeft/outputWidth etc. first would recompute marginLeft/marginTop
+    // against the OLD screen's geometry with the NEW output's dimensions,
+    // landing the window at a wrong position until the next, unrelated
+    // geometry change happened to correct it.
     function place(screenName, left, top, outW, outH) {
+        if (anchoredScreenName !== screenName) {
+            suspended = true;
+            surfaceHost.moveToScreen(screenName);
+            anchoredScreenName = screenName;
+            suspended = false;
+        }
         avatarLeft = left;
         avatarTop = top;
         outputWidth = outW;
         outputHeight = outH;
-        if (anchoredScreenName !== screenName) {
-            suspended = true;
-            layerShellScreen.moveToScreen(prompt, screenName);
-            anchoredScreenName = screenName;
-            suspended = false;
-        }
     }
 
     component Choice: Rectangle {

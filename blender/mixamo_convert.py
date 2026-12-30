@@ -569,7 +569,7 @@ def _process(
 
 
 def convert_clips(spec_path: str) -> None:
-    spec = json.loads(Path(spec_path).read_text())
+    spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.render.fps = 30
     host = Host(spec["host"])

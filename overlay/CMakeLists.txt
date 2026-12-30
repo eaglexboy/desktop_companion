@@ -12,13 +12,18 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(QT_QML_GENERATE_QMLLS_INI ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Qml Quick Quick3D Quick3DAssetUtils QuickControls2 WebSockets Multimedia Test)
-# The LayerShellQt CMake package provides the target LayerShellQt::Interface.
-find_package(LayerShellQt REQUIRED)
-# KF6GlobalAccel: the documented C++ API shortcut_manager.cpp uses to
-# register global hotkeys with org.kde.kglobalaccel, in place of hand-rolling
-# raw QDBusInterface calls against doRegister/setShortcutKeys and guessing at
-# their undocumented flag semantics (see shortcut_manager.h).
-find_package(KF6GlobalAccel REQUIRED)
+if(NOT WIN32)
+    # The LayerShellQt CMake package provides the target LayerShellQt::Interface.
+    # Neither it nor KF6GlobalAccel exist outside Linux/KDE -- surface_host.h
+    # and shortcut_manager.h have a Windows-native backend instead (see
+    # src/surface_host_windows.cpp, src/shortcut_manager_windows.cpp).
+    find_package(LayerShellQt REQUIRED)
+    # KF6GlobalAccel: the documented C++ API shortcut_manager_linux.cpp uses to
+    # register global hotkeys with org.kde.kglobalaccel, in place of hand-rolling
+    # raw QDBusInterface calls against doRegister/setShortcutKeys and guessing at
+    # their undocumented flag semantics (see shortcut_manager.h).
+    find_package(KF6GlobalAccel REQUIRED)
+endif()
 
 qt_standard_project_setup(REQUIRES 6.5)
 
@@ -33,7 +38,7 @@ FetchContent_Declare(tinygltf
 )
 FetchContent_Populate(tinygltf)
 
-qt_add_executable(deskmate_overlay
+qt_add_executable(deskmate_overlay WIN32
     src/main.cpp
     src/viseme_math.cpp
     src/viseme_math.h
@@ -43,15 +48,25 @@ qt_add_executable(deskmate_overlay
     src/ipc_client.h
     src/audio_capture.cpp
     src/audio_capture.h
-    src/shortcut_manager.cpp
     src/shortcut_manager.h
     src/window_mask_helper.cpp
     src/window_mask_helper.h
-    src/layer_shell_screen_helper.cpp
-    src/layer_shell_screen_helper.h
+    src/surface_host.cpp
+    src/surface_host.h
     src/glb_sanitizer.cpp
     src/glb_sanitizer.h
+    src/log_setup.cpp
+    src/log_setup.h
 )
+
+if(WIN32)
+    # app.rc embeds assets/icons/robot.ico as the .exe's own icon resource
+    # (Explorer, Alt-Tab, taskbar) -- windres via CMake's RC language.
+    enable_language(RC)
+    target_sources(deskmate_overlay PRIVATE src/shortcut_manager_windows.cpp src/surface_host_windows.cpp src/tray_icon_manager.h src/tray_icon_manager_windows.cpp src/audio_keepalive.h src/audio_keepalive.cpp assets/icons/app.rc)
+else()
+    target_sources(deskmate_overlay PRIVATE src/shortcut_manager_linux.cpp src/surface_host_linux.cpp)
+endif()
 
 qt_add_qml_module(deskmate_overlay
     URI Deskmate
@@ -67,6 +82,7 @@ qt_add_qml_module(deskmate_overlay
         qml/PermissionPrompt.qml
     RESOURCES
         assets/placeholder/look.glb
+        assets/icons/robot.png
 )
 
 # Required for qt_add_qml_module's generated qmltyperegistrations.cpp,
@@ -87,9 +103,19 @@ target_link_libraries(deskmate_overlay PRIVATE
     Qt6::QuickControls2
     Qt6::WebSockets
     Qt6::Multimedia
-    LayerShellQt::Interface
-    KF6::GlobalAccel
 )
+
+if(WIN32)
+    # RegisterHotKey/GetAsyncKeyState/GetWindowLongPtr etc. (shortcut_manager_windows.cpp,
+    # surface_host_windows.cpp). MinGW links user32 by default for most Win32 API, but not
+    # reliably enough to leave implicit for calls made directly from our own sources.
+    target_link_libraries(deskmate_overlay PRIVATE user32)
+else()
+    target_link_libraries(deskmate_overlay PRIVATE
+        LayerShellQt::Interface
+        KF6::GlobalAccel
+    )
+endif()
 
 # `assets/placeholder/look.glb` is the seed character, generated via the
 # Blender pipeline:

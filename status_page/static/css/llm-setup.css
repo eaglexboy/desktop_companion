@@ -1,0 +1,25 @@
+/* First-run LLM setup page (docs/ADR_WINDOWS_PORT.md section 2.10). Reuses
+   .cfg-group/.cfg-fields/.cfg-field/.cfg-bar from config.css and .reasoning-note
+   from thinking.css for the rest. */
+#tab-llm-setup .primary {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+#tab-llm-setup button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#tab-llm-setup .llms-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin-right: 1rem;
+  font-size: 0.8125rem;
+}
+
+#tab-llm-setup .reasoning-note.bad {
+  color: var(--bad);
+}

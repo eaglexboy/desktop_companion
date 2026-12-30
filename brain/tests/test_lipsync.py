@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from brain.voice.rhubarb_locate import find_rhubarb
 from brain.voice.lipsync import (
     LipSyncError,
     RhubarbLipSync,
@@ -21,7 +22,7 @@ from brain.voice.lipsync import (
     extract_visemes_if_needed,
 )
 
-HAS_RHUBARB = shutil.which("rhubarb") is not None
+HAS_RHUBARB = find_rhubarb("rhubarb") is not None
 HAS_PIPER = shutil.which("piper") is not None
 
 
@@ -124,7 +125,7 @@ async def test_extract_visemes_parses_mouth_cues_from_mocked_output(
 async def test_real_rhubarb_on_silence_produces_rest_viseme(tmp_path):
     """Real rhubarb, no piper needed: a silent WAV should produce a
     rest/closed-mouth viseme (X) covering it, not an error."""
-    lipsync = RhubarbLipSync(shutil.which("rhubarb") or "rhubarb")
+    lipsync = RhubarbLipSync("rhubarb")
     wav_path = tmp_path / "silence.wav"
     _silent_wav(wav_path, duration_s=1.0)
 
@@ -158,7 +159,7 @@ async def test_real_piper_to_rhubarb_end_to_end(tmp_path):
     await proc.communicate(input=text.encode("utf-8"))
     assert wav_path.is_file()
 
-    lipsync = RhubarbLipSync(shutil.which("rhubarb") or "rhubarb")
+    lipsync = RhubarbLipSync("rhubarb")
     frames = await extract_visemes_if_needed(
         lipsync, wav_path, has_face=True, dialog_text=text
     )

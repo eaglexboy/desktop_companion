@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,7 @@ from typing import Any
 import httpx
 
 from brain import auth
-from brain.skills import advance, context
+from brain.skills import advance, context, needs_linux
 from brain.skills.agentskills import (
     MAX_DESCRIPTION_LENGTH,
     AgentSkill,
@@ -82,6 +83,9 @@ class SkillView:
     pinned: bool
     alias: str | None
     changed_by: str
+    blocked_reason: str = (
+        ""  # why it cannot run here right now, e.g. needs Linux
+    )
 
     @property
     def exposure(self) -> str:
@@ -102,24 +106,35 @@ def default_enabled(tier: str) -> bool:
 
 
 def build_views(
-    root: Path, skills: list[AgentSkill], states: dict[str, SkillState]
+    root: Path,
+    skills: list[AgentSkill],
+    states: dict[str, SkillState],
+    *,
+    wsl2_allowed: Callable[[], bool] = needs_linux.wsl2_allowed,
 ) -> list[SkillView]:
     names = display_names(root, skills)
+    is_windows = sys.platform == "win32"
+    allowed = wsl2_allowed()
     views = []
     for k in skills:
         sid = skill_id(root, k)
         tier = str(read_provenance(k.path).get("trust_tier") or "local")
         row = states.get(sid)
+        stored_enabled = row.enabled if row else default_enabled(tier)
+        decision = needs_linux.decide(
+            k, is_windows=is_windows, wsl2_allowed=allowed
+        )
         views.append(
             SkillView(
                 id=sid,
                 skill=k,
                 display=names[sid],
                 tier=tier,
-                enabled=row.enabled if row else default_enabled(tier),
+                enabled=stored_enabled and not decision.blocked,
                 pinned=row.pinned if row else False,
                 alias=row.alias if row else None,
                 changed_by=row.changed_by if row else "default",
+                blocked_reason=decision.reason,
             )
         )
     return views
@@ -182,6 +197,10 @@ def change_state(
     new_pinned = view.pinned if pinned is None else pinned
 
     if new_enabled and not view.enabled:
+        if view.blocked_reason:
+            raise StateChangeError(
+                f"{view.id} cannot be enabled: {view.blocked_reason}"
+            )
         if not confirmed:
             raise StateChangeError(
                 "enabling a skill needs your confirmation (typed or clicked, not spoken)"
@@ -345,6 +364,7 @@ def view_json(v: SkillView) -> dict[str, Any]:
         "warnings": list(v.skill.warnings),
         "tier": v.tier,
         "enabled": v.enabled,
+        "blocked_reason": v.blocked_reason,
         "pinned": v.pinned,
         "exposure": v.exposure,
         "stub_tokens": (
@@ -602,6 +622,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"{'on ' if v.enabled else 'off'} {'pin' if v.pinned else '   '} {v.tier:9} {v.id}"
                     + (f"  (alias {v.alias})" if v.alias else "")
+                    + (f"  [{v.blocked_reason}]" if v.blocked_reason else "")
                 )
             print(
                 f"\n{meter['enabled']}/{meter['installed']} enabled, {meter['pinned']}/{meter['max_pinned']} pinned, "

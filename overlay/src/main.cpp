@@ -13,10 +13,17 @@
 
 #include "audio_capture.h"
 #include "ipc_client.h"
+#include "log_setup.h"
 #include "shortcut_manager.h"
+#ifdef Q_OS_WIN
+#include "audio_keepalive.h"
+#include "tray_icon_manager.h"
+#endif
 
 int main(int argc, char *argv[])
 {
+    installRotatingFileLog();
+
     // QApplication (not QGuiApplication): the system tray icon's menu
     // (Qt.labs.platform) is widget-based and aborts at startup without it.
     QApplication app(argc, argv);
@@ -39,6 +46,17 @@ int main(int argc, char *argv[])
     IpcClient ipc;
     AudioCapture audioCapture;
     ShortcutManager shortcuts;
+#ifdef Q_OS_WIN
+    // Qt.labs.platform's SystemTrayIcon (used in Main.qml on other platforms) does not
+    // reliably show its context menu on Windows -- see docs/ADR_WINDOWS_PORT.md. This
+    // native QSystemTrayIcon/QMenu wrapper replaces it there.
+    TrayIconManager trayIcon;
+    // Keeps the companion's Volume Mixer slider present the whole time the
+    // overlay runs, instead of only while it's mid-sentence -- see
+    // audio_keepalive.h.
+    AudioKeepAlive audioKeepAlive;
+    audioKeepAlive.start();
+#endif
 
     QQmlApplicationEngine engine;
     // qml/Main.qml's currentLookPath resolution needs a real value, which
@@ -75,9 +93,15 @@ int main(int argc, char *argv[])
         []()
         { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
 
-    engine.setInitialProperties({{QStringLiteral("ipc"), QVariant::fromValue(&ipc)},
-                                 {QStringLiteral("audioCapture"), QVariant::fromValue(&audioCapture)},
-                                 {QStringLiteral("shortcutManager"), QVariant::fromValue(&shortcuts)}});
+    QVariantMap initialProps{
+        {QStringLiteral("ipc"), QVariant::fromValue(&ipc)},
+        {QStringLiteral("audioCapture"), QVariant::fromValue(&audioCapture)},
+        {QStringLiteral("shortcutManager"), QVariant::fromValue(&shortcuts)},
+    };
+#ifdef Q_OS_WIN
+    initialProps.insert(QStringLiteral("trayIconManager"), QVariant::fromValue(&trayIcon));
+#endif
+    engine.setInitialProperties(initialProps);
     engine.loadFromModule("Deskmate", "Main");
 
     // Outputs coming back (unlock / wake): ask the QML side to re-show and

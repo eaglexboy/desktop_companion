@@ -31,11 +31,13 @@ TRANSCRIPT_SUFFIX = ".transcript.txt"
 
 _EXT = "|".join(s.lstrip(".") for s in sorted(AUDIO_SUFFIXES))
 _ASKS = re.compile(alternation("transcribe", "asks"), re.IGNORECASE)
+# An absolute path, POSIX (/a/b) or Windows (C:\a\b or C:/a/b), `~` allowed.
+_ROOT = r"(?:~[\\/]|[\\/]|[A-Za-z]:[\\/])"
 # A quoted path may hold anything; an unquoted one ends at the first audio
 # extension that is followed by a space, punctuation or the end.
 _PATH = re.compile(
-    rf"""(?P<q>["'`])(?P<quoted>(?:~/|/)[^\n]+?\.(?:{_EXT}))(?P=q)"""
-    rf"""|(?<![^\s:(])(?P<bare>(?:~/|/)[^\n"'`]*?\.(?:{_EXT}))"""
+    rf"""(?P<q>["'`])(?P<quoted>{_ROOT}[^\n]+?\.(?:{_EXT}))(?P=q)"""
+    rf"""|(?<![^\s:(])(?P<bare>{_ROOT}[^\n"'`]*?\.(?:{_EXT}))"""
     r"""(?=$|\s|[.,!?;:)](?:\s|$))""",
     re.IGNORECASE,
 )
