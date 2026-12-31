@@ -57,12 +57,14 @@ import ctypes.wintypes as wt
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from brain.constants import MEGABYTE
 from brain.process import MAX_OUTPUT_BYTES, ProcessResult
@@ -223,16 +225,23 @@ class _MemoryStatusEx(ctypes.Structure):
     ]
 
 
-_k32: ctypes.WinDLL | None = None
-_userenv: ctypes.WinDLL | None = None
-_advapi32: ctypes.WinDLL | None = None
+_k32: Any = None
+_userenv: Any = None
+_advapi32: Any = None
 
 
-def _kernel32() -> ctypes.WinDLL:
+def _load_dll(name: str) -> Any:
+    if sys.platform != "win32":
+        # Also what lets type checkers know that WinDLL exists below.
+        raise SandboxError("the Windows sandbox only works on Windows")
+    return ctypes.WinDLL(name, use_last_error=True)
+
+
+def _kernel32() -> Any:
     global _k32
     if _k32 is not None:
         return _k32
-    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    dll = _load_dll("kernel32")
     dll.CreatePipe.argtypes = [
         ctypes.POINTER(wt.HANDLE), ctypes.POINTER(wt.HANDLE),
         ctypes.POINTER(_SecurityAttributes), wt.DWORD,
@@ -290,11 +299,11 @@ def _kernel32() -> ctypes.WinDLL:
     return dll
 
 
-def _userenv_dll() -> ctypes.WinDLL:
+def _userenv_dll() -> Any:
     global _userenv
     if _userenv is not None:
         return _userenv
-    dll = ctypes.WinDLL("userenv", use_last_error=True)
+    dll = _load_dll("userenv")
     dll.CreateAppContainerProfile.argtypes = [
         wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ctypes.c_void_p, wt.DWORD,
         ctypes.POINTER(ctypes.c_void_p),
@@ -310,11 +319,11 @@ def _userenv_dll() -> ctypes.WinDLL:
     return dll
 
 
-def _advapi32_dll() -> ctypes.WinDLL:
+def _advapi32_dll() -> Any:
     global _advapi32
     if _advapi32 is not None:
         return _advapi32
-    dll = ctypes.WinDLL("advapi32", use_last_error=True)
+    dll = _load_dll("advapi32")
     dll.ConvertSidToStringSidW.argtypes = [
         ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
     ]  # fmt: skip
@@ -325,11 +334,14 @@ def _advapi32_dll() -> ctypes.WinDLL:
     return dll
 
 
+def _last_error() -> int:
+    """GetLastError of the calling thread (0 anywhere but Windows, where there is none)."""
+    return ctypes.get_last_error() if sys.platform == "win32" else 0
+
+
 def _check(ok: object, what: str) -> None:
     if not ok:
-        raise SandboxError(
-            f"{what} failed, GetLastError={ctypes.get_last_error()}"
-        )
+        raise SandboxError(f"{what} failed, GetLastError={_last_error()}")
 
 
 def _sid_string(sid: ctypes.c_void_p) -> str:
@@ -560,7 +572,11 @@ class WindowsSandboxRunner:
         if skill_dir is not None:
             await grant(Path(skill_dir).resolve(strict=True), write=False)
         await grant(scratch, write=True)
-        for source, write in ((policy.scratch, True), (policy.outputs, False)):
+        for source, write in (
+            (policy.scratch, True),
+            (policy.outputs, False),
+            (policy.home, True),
+        ):
             if source is not None:
                 await grant(Path(source).resolve(strict=True), write=write)
 
@@ -724,6 +740,8 @@ def _pipe_pair() -> tuple[int, int]:
         _kernel32().SetHandleInformation(read.value, HANDLE_FLAG_INHERIT, 0),
         "SetHandleInformation",
     )
+    if read.value is None or write.value is None:
+        raise SandboxError("CreatePipe gave no handle")
     return read.value, write.value
 
 
@@ -907,6 +925,10 @@ def _build_env(
     if policy.outputs is not None:
         env["DESKMATE_TASK_OUTPUTS"] = str(
             Path(policy.outputs).resolve(strict=True)
+        )
+    if policy.home is not None:
+        env["DESKMATE_COMPANION_HOME"] = str(
+            Path(policy.home).resolve(strict=True)
         )
     return env
 

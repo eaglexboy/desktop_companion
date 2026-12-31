@@ -52,6 +52,9 @@ _HOME_IN_SANDBOX = "/tmp/home"
 # A task's own folders (brain/agents/folders.py), at the same places in every one of its commands.
 SANDBOX_SCRATCH = "/tmp/task"
 SANDBOX_OUTPUTS = "/tmp/outputs"
+SANDBOX_HOME = (
+    "/home/companion"  # the companion's own folder, for what it does on its own
+)
 # Needed by `systemd-run` outside the sandbox; the session bus has no place inside.
 _HIDDEN_ENV = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "INVOCATION_ID")
 _SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64")
@@ -110,6 +113,8 @@ class SandboxPolicy:
     # the daemon for folders it made; they are not a grant of anything of the user's.
     scratch: Path | None = None
     outputs: Path | None = None
+    # The companion's own folder (read and write) at SANDBOX_HOME, only for what it does on its own.
+    home: Path | None = None
 
 
 # Places in a home directory that hold keys, tokens and sessions. A program is never shown any of them, even
@@ -290,6 +295,7 @@ def build_argv(
     for source, where, mode in (
         (policy.scratch, SANDBOX_SCRATCH, "--bind"),
         (policy.outputs, SANDBOX_OUTPUTS, "--ro-bind"),
+        (policy.home, SANDBOX_HOME, "--bind"),
     ):
         if source is None:
             continue

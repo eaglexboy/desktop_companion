@@ -179,7 +179,7 @@ def test_a_disabled_skill_is_absent_from_search_and_use(made):
 def test_without_a_sandbox_nothing_is_offered_or_usable(made):
     """docs/ADR_WINDOWS_PORT.md 2.5: until phase 8, no bwrap means no skills,
     whatever their own enabled state."""
-    catalog, root, states, settings, clock = made
+    catalog, root, *_ = made
     _skill(root, "pdf-tools", "Merge and split PDF files.")
     assert catalog.find("pdf").stubs
     assert catalog.enabled()
@@ -249,7 +249,7 @@ def test_a_tiny_budget_drops_whole_stubs_and_reports_them(made):
 
 
 def test_the_hint_names_the_skills_and_is_empty_without_any(made):
-    catalog, root, states, settings, *_ = made
+    catalog, root, _states, settings, *_ = made
     assert catalog.hint() == ""
     _skill(root, "arxiv", "Search research papers.", category="research")
     catalog.invalidate()

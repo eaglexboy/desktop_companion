@@ -97,9 +97,8 @@ async def clear(
         listing = "; ".join(f"{s.task_id}: {s.goal}" for s in ordered)
         try:
             verdict = await review(summary, listing)
-        except (
-            Exception
-        ):  # noqa: BLE001 -- a flaky reviewer leaves the floor as it is
+        # a flaky reviewer leaves the floor as it is
+        except Exception:  # noqa: BLE001
             verdict = None
         if verdict == "raise":
             oversight = planning.raised(

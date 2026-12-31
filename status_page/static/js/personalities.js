@@ -12,7 +12,7 @@ import { esc } from "./util.js";
  * @typedef {object} VoiceSummary
  * @property {boolean} sample
  * @property {Record<string, unknown>} params
- * @property {string[]} engines
+ * @property {Array<string>} engines
  * @property {Record<string, Record<string, unknown>>} engine_params
  */
 
@@ -45,10 +45,10 @@ import { esc } from "./util.js";
  * @typedef {object} Listing
  * @property {string | null} active
  * @property {boolean} busy
- * @property {string[]} trait_names
+ * @property {Array<string>} trait_names
  * @property {string} default_persona
- * @property {ModelChoice[]} models
- * @property {Summary[]} personalities
+ * @property {Array<ModelChoice>} models
+ * @property {Array<Summary>} personalities
  */
 
 /**
@@ -69,7 +69,7 @@ import { esc } from "./util.js";
 /**
  * @typedef {object} Memory
  * @property {"separate" | "shared"} mode
- * @property {Note[]} notes
+ * @property {Array<Note>} notes
  */
 
 /**
@@ -78,7 +78,7 @@ import { esc } from "./util.js";
  * @property {string} sample_name
  * @property {string} sample_text
  * @property {Record<string, unknown>} params
- * @property {string[]} engines
+ * @property {Array<string>} engines
  * @property {Record<string, Record<string, unknown>>} engine_params
  */
 
@@ -105,8 +105,8 @@ import { esc } from "./util.js";
 
 /**
  * @typedef {object} Animations
- * @property {string[]} ready
- * @property {string[]} missing
+ * @property {Array<string>} ready
+ * @property {Array<string>} missing
  * @property {boolean} blender
  * @property {boolean} working
  * @property {string} error
@@ -117,10 +117,10 @@ import { esc } from "./util.js";
  * @typedef {object} DetailFields
  * @property {Document} document
  * @property {SampleInfo | null} sample_info
- * @property {string[]} export_notes
+ * @property {Array<string>} export_notes
  * @property {Animations | null} animations
- * @property {string[]} [import_notes]
- * @property {string[]} [model_notes] what a change of model took off the look
+ * @property {Array<string>} [import_notes]
+ * @property {Array<string>} [model_notes] what a change of model took off the look
  * @property {string} [message]
  */
 
@@ -133,7 +133,7 @@ import { esc } from "./util.js";
  * @property {"installed" | "included" | "missing"} status
  * @property {number} files
  * @property {number} bytes
- * @property {string[]} notes
+ * @property {Array<string>} notes
  */
 
 /**
@@ -153,14 +153,14 @@ import { esc } from "./util.js";
  * @property {string} name
  * @property {"remote" | "local"} kind
  * @property {boolean} cloning
- * @property {string[]} languages
+ * @property {Array<string>} languages
  * @property {boolean} cooling_down
  * @property {boolean} settings
  */
 
 /**
  * @typedef {object} EngineList
- * @property {Engine[]} engines
+ * @property {Array<Engine>} engines
  */
 
 /**
@@ -176,7 +176,7 @@ import { esc } from "./util.js";
  * @property {string} type
  * @property {string | null} description
  * @property {unknown} default
- * @property {string[] | null} enum
+ * @property {Array<string> | null} enum
  * @property {number | null} min
  * @property {number | null} max
  * @property {number | null} step
@@ -189,7 +189,7 @@ import { esc } from "./util.js";
  * @property {string | null} model
  * @property {boolean} clones
  * @property {string | null} reference_note
- * @property {Param[]} parameters
+ * @property {Array<Param>} parameters
  */
 
 const ui = {
@@ -265,7 +265,7 @@ const ui = {
 let listing = null;
 /** @type {Detail | null} */
 let detail = null;
-/** @type {Note[]} */
+/** @type {Array<Note>} */
 let notes = [];
 /** @type {Record<string, number>} */
 let traits = {};
@@ -461,7 +461,7 @@ function showPersonaCount() {
  * @property {number} level
  */
 
-/** The per-language fluency rows being edited. @type {LangRow[]} */
+/** The per-language fluency rows being edited. @type {Array<LangRow>} */
 let langRows = [];
 
 /** @param {string} v */
@@ -750,13 +750,13 @@ function writeForm(d) {
   refresh();
 }
 
-/** @type {Engine[]} */
+/** @type {Array<Engine>} */
 let engines = [];
 let previewing = false;
 
 /**
  * @typedef {object} EngineDraft
- * @property {string[]} order
+ * @property {Array<string>} order
  * @property {Record<string, Record<string, unknown>>} settings
  */
 
@@ -781,7 +781,7 @@ const capsCache = new Map();
 
 const remoteEngines = () => engines.filter((e) => e.kind === "remote");
 
-/** The order shown: the saved one, then the engines it does not list in their configured order. @returns {string[]} */
+/** The order shown: the saved one, then the engines it does not list in their configured order. @returns {Array<string>} */
 function effectiveOrder() {
   const known = remoteEngines().map((e) => e.name);
   const listed = draft.order.filter((n) => known.includes(n));

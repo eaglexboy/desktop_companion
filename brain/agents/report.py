@@ -128,7 +128,7 @@ def open_file(path: str) -> bool:
             os.startfile(path)  # type: ignore[attr-defined]
         else:
             opener = "open" if sys.platform == "darwin" else "xdg-open"
-            subprocess.Popen(  # noqa: S603 -- a fixed program, one path of ours
+            subprocess.Popen(
                 [opener, path],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

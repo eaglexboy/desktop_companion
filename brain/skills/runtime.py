@@ -220,6 +220,7 @@ class SkillRuntime:
         max_output_bytes: int = MAX_OUTPUT_BYTES,
         scratch: Path | None = None,
         outputs: Path | None = None,
+        home: Path | None = None,
     ) -> ProcessResult:
         """Runs `command` for the skill, inside its sandbox, with what the user
         allows of `access` (their own request's grant, `task`, counts). Raises
@@ -234,7 +235,7 @@ class SkillRuntime:
         # never blocks there, and the native SandboxRunner already is the
         # right runner for a Linux skill.
         wsl2_bound = subject.needs_linux and sys.platform == "win32"
-        if wsl2_bound and (scratch or outputs):
+        if wsl2_bound and (scratch or outputs or home):
             # sandbox_wsl2.py's own `_build_wsl_argv` does not read
             # `policy.scratch`/`.outputs` at all yet (docs/ADR_WINDOWS_PORT.md
             # §2.5's own "it cannot see Windows files" guarantee -- there is
@@ -261,9 +262,9 @@ class SkillRuntime:
                     path_dirs=plan.path_dirs,
                 )
         policy = await self.broker.authorize(subject, access, task)
-        if scratch or outputs:
+        if scratch or outputs or home:
             policy = dataclasses.replace(
-                policy, scratch=scratch, outputs=outputs
+                policy, scratch=scratch, outputs=outputs, home=home
             )
         if self._skill_env is not None:
             # Only what the person set for this skill, added to a minimal environment.

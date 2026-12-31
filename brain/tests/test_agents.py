@@ -1703,11 +1703,10 @@ async def test_the_reply_limit_is_the_configured_one(rig):
         asked.append(max_tokens)
         return await script(messages, max_tokens, backend)
 
-    rig.manager._deps = (
-        lambda make: lambda announce: replace(
-            make(announce), chat=count, reply_tokens=1234
-        )
-    )(rig.manager._deps)
+    make = rig.manager._deps
+    rig.manager._deps = lambda announce: replace(
+        make(announce), chat=count, reply_tokens=1234
+    )
     rig.script.replies = [PLAN, DONE]
     await _finish(rig, rig.manager.start("x"))
     assert asked == [1234, 1234]

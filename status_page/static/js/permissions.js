@@ -9,11 +9,17 @@ import { on } from "./bus.js";
 const BASE = "/api/skill-permissions";
 
 /**
- * @typedef {{ skill_id: string, tool_name: string, target: string, description: string,
- *   created_at: number, in_force: boolean }} Permission
+ * @typedef {{
+ *   skill_id: string,
+ *   tool_name: string,
+ *   target: string,
+ *   description: string,
+ *   created_at: number,
+ *   in_force: boolean,
+ * }} Permission
  */
 
-/** @type {Permission[]} */
+/** @type {Array<Permission>} */
 let saved = [];
 
 /** @param {string} id */
@@ -52,7 +58,7 @@ function fail(error) {
 
 async function load() {
   try {
-    const data = /** @type {{ permissions: Permission[] }} */ (
+    const data = /** @type {{ permissions: Array<Permission> }} */ (
       await getJson(BASE)
     );
     saved = data.permissions;

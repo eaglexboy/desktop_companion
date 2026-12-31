@@ -147,7 +147,7 @@ async function check() {
 
 async function loadList() {
   try {
-    const data = /** @type {{ models: ListedModel[] }} */ (
+    const data = /** @type {{ models: Array<ListedModel> }} */ (
       await getJson("/api/model-settings/models")
     );
     page.update((s) => {

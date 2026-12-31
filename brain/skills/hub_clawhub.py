@@ -22,8 +22,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from brain.constants import MEGABYTE
 import httpx
+
+from brain.constants import MEGABYTE
 
 BASE = "https://clawhub.ai"
 LABEL = "clawhub"
@@ -161,12 +162,15 @@ class ClawHub:
             suspicious=False,
         )
 
-    def latest_version(self, slug: str) -> str | None:
-        """The newest version of a skill, or None if ClawHub no longer lists it."""
-        if not _PART.match(slug):
+    def latest_version(self, slug: str, owner: str = "") -> str | None:
+        """The newest version of a skill, or None if ClawHub no longer lists it.
+        Many authors can share a slug ("weather"): `owner` says whose."""
+        if not _PART.match(slug) or (owner and not _PART.match(owner)):
             raise HubError(f"not a ClawHub skill: {slug[:60]!r}")
         try:
-            r = self._get(f"/api/v1/skills/{slug}", {})
+            r = self._get(
+                f"/api/v1/skills/{slug}", {"owner": owner} if owner else {}
+            )
         except httpx.HTTPError as exc:
             raise HubError(f"ClawHub could not be reached: {exc}") from exc
         if r.status_code in (404, 410):
@@ -184,14 +188,15 @@ class ClawHub:
         """Unpacks the skill `owner/slug` into `into` and returns its version.
         Refuses anything that is not a plain hosted skill package."""
         owner, slug = split_ref(ref)
-        info = self._call(f"/api/v1/skills/{slug}", {}).json()
+        # Different authors can publish the same slug, so ClawHub is always told whose one is meant.
+        info = self._call(f"/api/v1/skills/{slug}", {"owner": owner}).json()
         found = ((info.get("owner") or {}).get("handle") or "").lower()
         if found != owner.lower():
             raise HubError(
                 f"{slug} on ClawHub belongs to {found or 'someone else'}"
             )
         version = str((info.get("latestVersion") or {}).get("version") or "")
-        r = self._call("/api/v1/download", {"slug": slug})
+        r = self._call("/api/v1/download", {"slug": slug, "owner": owner})
         if "json" in r.headers.get("content-type", "").lower():
             kept = ""
             try:

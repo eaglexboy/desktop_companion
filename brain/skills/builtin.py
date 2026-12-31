@@ -34,9 +34,8 @@ def gesture_intensity(state: Any) -> float:
             + 0.4 * (mood.get("energy", 50.0) - 50.0)
             - 0.3 * (mood.get("stress", 50.0) - 50.0)
         )
-    except (
-        Exception
-    ):  # noqa: BLE001 - a cosmetic hint; any failure reading the mood means the resting value
+    # a cosmetic hint: any failure reading the mood means the resting value
+    except Exception:  # noqa: BLE001
         return 0.5
     return max(0.0, min(1.0, 0.5 + lift / 100.0))
 

@@ -14,13 +14,13 @@ import { esc } from "./util.js";
  * @property {number} fluency
  * @property {Record<string, number>} fluency_by_language
  * @property {number | null} code_switching
- * @property {string[]} voice_languages
+ * @property {Array<string>} voice_languages
  */
 
 /**
  * @typedef {object} Doc
  * @property {string} default
- * @property {string[]} enabled
+ * @property {Array<string>} enabled
  * @property {number} window
  * @property {number} margin
  * @property {number} native_threshold
@@ -35,7 +35,7 @@ import { esc } from "./util.js";
  * @property {Doc} config_toml
  * @property {string} source  "page" when saved from this page, else "config.toml"
  * @property {string | null} pin
- * @property {string[]} speakable_languages
+ * @property {Array<string>} speakable_languages
  */
 
 /**
@@ -79,12 +79,12 @@ const ui = {
 let view = null;
 /**
  * The per-language fluency rows being edited, in order.
- * @type {FluencyRow[]}
+ * @type {Array<FluencyRow>}
  */
 let rows = [];
 let loaded = false;
 
-/** @param {string} text @returns {string[]} */
+/** @param {string} text @returns {Array<string>} */
 const list = (text) =>
   text
     .split(/[,\s]+/)

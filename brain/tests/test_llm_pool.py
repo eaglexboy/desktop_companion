@@ -13,7 +13,10 @@ from brain.llm_pool import (
     LLMPool,
     LocalLLMClient,
     Message,
+    Thinking,
     build_cloud_client,
+    json_reply,
+    thinking,
 )
 
 _DEFAULT_LOCAL_CONFIG = LLMLocalConfig(
@@ -547,3 +550,80 @@ async def test_an_empty_reply_does_not_put_the_provider_on_hold():
         "a",
         "second time",
     )
+
+
+# --- thinking asked for by a caller (the companion's idle time) ---------------------------
+
+
+async def _ask_with(asked, *, json=False, limit_kwarg=3000):
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        seen.append(_json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": "{}",
+                            "reasoning": "line one\nline two",
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = LocalLLMClient(_local_config())  # reasoning is off in its config
+    client._http = httpx.AsyncClient(
+        base_url="http://127.0.0.1:11434/v1", transport=_mock_transport(handler)
+    )
+    t1 = thinking.set(asked)
+    t2 = json_reply.set(json)
+    try:
+        await client.chat(
+            [{"role": "user", "content": "hi"}], max_tokens=limit_kwarg
+        )
+    finally:
+        thinking.reset(t1)
+        json_reply.reset(t2)
+        await client.aclose()
+    return seen[0]
+
+
+@pytest.mark.asyncio
+async def test_asked_to_think_a_request_has_no_token_cap_and_no_json_mode() -> (
+    None
+):
+    kept: list[str] = []
+    sent = await _ask_with(Thinking(None, kept.append), json=True)
+    assert "max_tokens" not in sent
+    assert sent["chat_template_kwargs"]["enable_thinking"] is True
+    assert "response_format" not in sent  # the thinking is not JSON
+    assert kept == ["line one\nline two"]  # whole, line breaks kept
+
+
+@pytest.mark.asyncio
+async def test_asked_to_think_with_a_limit_the_limit_covers_thinking_and_answer() -> (
+    None
+):
+    sent = await _ask_with(Thinking(8000, None))
+    assert sent["max_tokens"] == 8000
+
+
+@pytest.mark.asyncio
+async def test_without_the_ask_a_request_is_unchanged() -> None:
+    sent = await _ask_with(None, limit_kwarg=3000)
+    assert sent["max_tokens"] == 3000
+    assert "chat_template_kwargs" not in sent
+
+
+@pytest.mark.asyncio
+async def test_a_sink_that_fails_does_not_fail_the_request() -> None:
+    def broken(text: str) -> None:
+        raise RuntimeError("disk full")
+
+    sent = await _ask_with(Thinking(None, broken))
+    assert "max_tokens" not in sent  # and the request still answered

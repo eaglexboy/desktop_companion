@@ -35,13 +35,13 @@ from brain.language import (
 from brain.messages import has_language, message
 from brain.personality.prompts import build_system_prompt, rank_memory_notes
 from brain.personality.state import MAX_STANDING_IN_PROMPT
-from brain.presence.state_machine import PresenceState
 from brain.presence.placement import (
     ScreenInfo,
     WindowState,
     choose_position,
     is_own_window,
 )
+from brain.presence.state_machine import PresenceState
 from brain.router import ReplyFormat
 from brain.skills import permission_chat
 from brain.skills.builtin import NOT_STARTED, gesture_intensity
@@ -359,6 +359,19 @@ async def task_notice(state: AppState, key: str, values: dict) -> None:
     )
 
 
+async def say_to_user(state: AppState, text: str, *, aloud: bool) -> None:
+    """A line the companion starts on its own, to ask the user for something
+    (brain/idle/). Shown like any reply, and spoken unless the user is
+    already in the middle of talking or `aloud` is off."""
+    await _say(
+        state,
+        state.language.autonomous(),
+        text,
+        provider="idle",
+        spoken=aloud and not state.capacity.dialogue_active(),
+    )
+
+
 async def say_about_permissions(
     state: AppState,
     language: str,
@@ -551,11 +564,11 @@ async def _speak(
 
     previous: asyncio.Task | None = None
     for chunk_seq, (sentence, chunk_language) in enumerate(chunks):
+        # Before the try: the lines after it use the path even when synthesis failed.
+        wav_path = (
+            state.settings.voice_cache_dir / f"{utterance_id}_{chunk_seq}.wav"
+        )
         try:
-            wav_path = (
-                state.settings.voice_cache_dir
-                / f"{utterance_id}_{chunk_seq}.wav"
-            )
             started = time.monotonic()
             backend = await state.tts_pool.synthesize(
                 sentence,
@@ -662,6 +675,7 @@ async def _handle_chat_text(
     OverlayHub's on_user_text_input callback doesn't distinguish the two,
     deliberately: whether the user typed or spoke, it's the same event)."""
     store = state.store
+    state.note_activity()
     begin_turn()
     # `heard` is a recognizer's own (language, confidence) for spoken input.
     language = state.language.resolve(text, heard or (None, None))
@@ -1154,6 +1168,11 @@ async def _handle_presence_transition(
         and state.tts_pool.has_remote
         else None
     )
+    if (
+        new_state == PresenceState.ACTIVE
+        and state.settings.idle.require_user_away
+    ):
+        state.note_activity()
     had_staged = state.store.get_agent_state("staged_version") is not None
     await state.evolution.on_presence_transition(old_state, new_state)
     still_staged = state.store.get_agent_state("staged_version") is not None

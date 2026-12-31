@@ -382,7 +382,7 @@ export function availability(info) {
 /**
  * @param {Info} info
  * @param {Checked | null} checked
- * @param {string[]} stale
+ * @param {Array<string>} stale
  */
 export function problems(info, checked, stale) {
   const errors = checked?.errors ?? [];

@@ -34,10 +34,10 @@ const SOCKET_BONES = { head: "head", neck: "neck_01" };
 
 /**
  * @param {THREE.Object3D | null | undefined} root
- * @returns {THREE.SkinnedMesh[]}
+ * @returns {Array<THREE.SkinnedMesh>}
  */
 export function skinnedMeshes(root) {
-  /** @type {THREE.SkinnedMesh[]} */
+  /** @type {Array<THREE.SkinnedMesh>} */
   const found = [];
   root?.traverse((o) => {
     if (o instanceof THREE.SkinnedMesh) found.push(o);
@@ -88,9 +88,9 @@ export function stripToHead(mesh) {
   const groups = geometry.groups.length
     ? geometry.groups
     : [{ start: 0, count: source.length, materialIndex: 0 }];
-  /** @type {number[]} */
+  /** @type {Array<number>} */
   const kept = [];
-  /** @type {[number, number, number | undefined][]} */
+  /** @type {Array<[number, number, number | undefined]>} */
   const regrouped = [];
   for (const group of groups) {
     const start = kept.length;
@@ -127,11 +127,11 @@ function collectBodySkin(body, aboveY) {
   const { skinIndex, skinWeight } = mesh.geometry.attributes;
   const point = new THREE.Vector3();
   const world = new THREE.Vector3();
-  /** @type {number[]} */
+  /** @type {Array<number>} */
   const positions = [];
-  /** @type {number[]} */
+  /** @type {Array<number>} */
   const index = [];
-  /** @type {number[]} */
+  /** @type {Array<number>} */
   const weight = [];
   for (let i = 0; i < mesh.geometry.attributes.position.count; i++) {
     mesh.getVertexPosition(i, point);
@@ -157,10 +157,10 @@ function collectBodySkin(body, aboveY) {
  * @param {THREE.Object3D} source
  * @param {THREE.Matrix4} world  where the accessory is at rest
  * @param {BodySkin} skin
- * @returns {THREE.SkinnedMesh[]}
+ * @returns {Array<THREE.SkinnedMesh>}
  */
 export function skinLikeBody(source, world, skin) {
-  /** @type {THREE.SkinnedMesh[]} */
+  /** @type {Array<THREE.SkinnedMesh>} */
   const parts = [];
   source.updateMatrixWorld(true);
   const toMesh = skin.mesh.matrixWorld.clone().invert();

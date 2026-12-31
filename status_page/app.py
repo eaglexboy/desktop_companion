@@ -29,7 +29,7 @@ import shutil
 import sqlite3
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 
 import httpx
 import uvicorn
@@ -152,6 +152,7 @@ WRITE_PREFIXES = (
     "/api/skill-import",
     "/api/skill-updates",
     "/api/skill-settings",
+    "/api/idle/",
     "/api/agent-tasks/",
     "/api/agent-plans/",
     "/api/llm-setup/",
@@ -634,8 +635,10 @@ def _tail_argv(path: str) -> list[str]:
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            f"Get-Content -Path '{_ps_quote(path)}' -Tail "
-            f"{LOG_BACKLOG_LINES} -Wait -ErrorAction SilentlyContinue",
+            (
+                f"Get-Content -Path '{_ps_quote(path)}' -Tail "
+                f"{LOG_BACKLOG_LINES} -Wait -ErrorAction SilentlyContinue"
+            ),
         ]
     return ["tail", "-F", "-n", str(LOG_BACKLOG_LINES), path]
 
@@ -1104,6 +1107,70 @@ async def skill_permissions_forget(
     )
     path = f"/api/skills/{skill_id}/permissions"
     return _relay(await _brain("DELETE", f"{path}?{query}" if query else path))
+
+
+# --- the companion's own time: what it refused for want of an approval, for you to approve for idle use ----
+
+
+@app.get("/api/idle")
+async def idle_overview() -> JSONResponse:
+    return _relay(await _brain("GET", "/api/idle"))
+
+
+@app.get("/api/idle/runs/{task_id}")
+async def idle_run(task_id: str) -> JSONResponse:
+    if not _TASK_ID.match(task_id):
+        raise HTTPException(404, "no such run")
+    return _relay(await _brain("GET", f"/api/idle/runs/{task_id}"))
+
+
+@app.get("/api/idle/home")
+async def idle_home() -> JSONResponse:
+    return _relay(await _brain("GET", "/api/idle/home"))
+
+
+@app.get("/api/idle/home/file")
+async def idle_home_file(path: str) -> JSONResponse:
+    if len(path) > 300:
+        raise HTTPException(404, "no such file")
+    return _relay(
+        await _brain("GET", "/api/idle/home/file?path=" + quote(path, safe=""))
+    )
+
+
+@app.post("/api/idle/wishes/{wish_id}", dependencies=[Depends(_write_guard)])
+async def idle_decide(wish_id: int, request: Request) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "POST",
+            f"/api/idle/wishes/{wish_id}",
+            await _json_body(request),
+        )
+    )
+
+
+@app.post(
+    "/api/idle/suggestions/{suggestion_id}",
+    dependencies=[Depends(_write_guard)],
+)
+async def idle_suggestion(suggestion_id: int, request: Request) -> JSONResponse:
+    return _relay(
+        await _brain(
+            "POST",
+            f"/api/idle/suggestions/{suggestion_id}",
+            await _json_body(request),
+        )
+    )
+
+
+@app.delete("/api/idle/wishes/{wish_id}", dependencies=[Depends(_write_guard)])
+async def idle_forget(wish_id: int) -> JSONResponse:
+    return _relay(await _brain("DELETE", f"/api/idle/wishes/{wish_id}"))
+
+
+@app.post("/api/idle/stop", dependencies=[Depends(_write_guard)])
+async def idle_stop() -> JSONResponse:
+    return _relay(await _brain("POST", "/api/idle/stop"))
 
 
 # --- importing skills from a git address: look first, then install the ones chosen ---------------------

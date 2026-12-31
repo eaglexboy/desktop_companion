@@ -658,9 +658,8 @@ class OverlayHub:
                 continue
             try:
                 await state.websocket.send_json(envelope)
-            except (
-                Exception
-            ):  # noqa: BLE001 -- one dead socket must never stop the rest of the broadcast
+            # one dead socket must never stop the rest of the broadcast
+            except Exception:  # noqa: BLE001
                 dead_client_ids.append(client_id)
         for client_id in dead_client_ids:
             self._connections.pop(client_id, None)

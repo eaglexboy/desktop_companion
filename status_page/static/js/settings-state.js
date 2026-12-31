@@ -14,25 +14,25 @@ import { empty } from "./settings-doc.js";
  * @property {string} id
  * @property {string | null} held  why it is held back, or null
  * @property {boolean} customised
- * @property {string[]} problems
+ * @property {Array<string>} problems
  * @property {string} credit
  */
 
 /**
  * @typedef {object} ChoiceClip
  * @property {string} name
- * @property {string[]} roles  the roles it fills by default
+ * @property {Array<string>} roles  the roles it fills by default
  */
 /**
  * @typedef {object} ChoiceLibrary
  * @property {string} name
- * @property {string[]} gaps
- * @property {ChoiceClip[]} clips
+ * @property {Array<string>} gaps
+ * @property {Array<ChoiceClip>} clips
  */
 /**
  * @typedef {object} Limits
  * @property {number} offset
- * @property {number[]} scale
+ * @property {Array<number>} scale
  * @property {number} rotation
  * @property {number} arm_spread
  * @property {number} emissive_gain
@@ -40,12 +40,12 @@ import { empty } from "./settings-doc.js";
  */
 /**
  * @typedef {object} Choices
- * @property {string[]} roles
- * @property {ChoiceLibrary[]} libraries
+ * @property {Array<string>} roles
+ * @property {Array<ChoiceLibrary>} libraries
  * @property {boolean} has_rig
- * @property {string[]} sockets
- * @property {Record<string, string[]>} items
- * @property {string[]} model_items  "socket/item" for the accessories that are model files
+ * @property {Array<string>} sockets
+ * @property {Record<string, Array<string>>} items
+ * @property {Array<string>} model_items  "socket/item" for the accessories that are model files
  * @property {Limits} limits
  */
 /** @typedef {Record<string, Record<string, number>>} Face */
@@ -55,7 +55,7 @@ import { empty } from "./settings-doc.js";
  * @property {string} [author]
  * @property {string} [source]
  * @property {string} [license]
- * @property {string[]} [notes]
+ * @property {Array<string>} [notes]
  */
 /**
  * One body, from `GET /appearance/model-settings`.
@@ -63,19 +63,19 @@ import { empty } from "./settings-doc.js";
  * @property {string} id
  * @property {string | null} held
  * @property {Settings} settings
- * @property {string[]} problems  why a settings file was ignored
- * @property {string[]} stale  entries that name something no longer there
+ * @property {Array<string>} problems  why a settings file was ignored
+ * @property {Array<string>} stale  entries that name something no longer there
  * @property {Choices} choices
  * @property {Pose} pose_file  what the older `.pose.json` says
  * @property {Face | null} face
  * @property {Credits | null} credits
- * @property {string[]} licence_asks
+ * @property {Array<string>} licence_asks
  * @property {boolean} in_current_look
  */
 /**
  * @typedef {object} Checked
- * @property {string[]} errors
- * @property {string[]} stale
+ * @property {Array<string>} errors
+ * @property {Array<string>} stale
  * @property {boolean} ok
  */
 
@@ -88,7 +88,7 @@ import { empty } from "./settings-doc.js";
 
 /**
  * @typedef {object} SettingsState
- * @property {ListedModel[] | null} models
+ * @property {Array<ListedModel> | null} models
  * @property {boolean} unreachable
  * @property {string | null} id  the chosen model
  * @property {Info | null} info

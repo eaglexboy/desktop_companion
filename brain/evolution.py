@@ -673,7 +673,8 @@ class AvatarEvolution:
                     else None
                 )
                 return delta
-            except Exception as exc:
+            # any failure is kept and retried or reported
+            except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 self._last_error = exc
                 if attempt == 0:

@@ -11,24 +11,83 @@ import { esc } from "./util.js";
 const BASE = "/api/skill-import";
 
 /**
- * @typedef {{ severity: string, name: string, where: string, matched: string }} Finding
- * @typedef {{ id: string, name: string, description: string, category: string, license?: string,
- *   status: "ok" | "review" | "installed" | "needs_linux" | "refused", reason: string, has_scripts?: boolean,
- *   findings?: Finding[], dangerous_tools?: string[], tier?: string, warnings?: string[],
- *   update?: UpdateFacts }} Candidate
- * @typedef {{ installed_commit: string, installed_tier: string, changed: boolean, widened: string[],
- *   keeps_scripts: boolean, files: { added: string[], removed: string[], changed: string[] } }} UpdateFacts
- * @typedef {{ preview_id: string, origin: string, commit: string, source: string,
- *   skills: Candidate[], kind?: string }} Preview
- * @typedef {{ id: string, name: string, status: string, messages: string[], tier?: string, disabled?: boolean }} Outcome
+ * @typedef {{
+ *   severity: string,
+ *   name: string,
+ *   where: string,
+ *   matched: string,
+ * }} Finding
+ * @typedef {{
+ *   id: string,
+ *   name: string,
+ *   description: string,
+ *   category: string,
+ *   license?: string,
+ *   status: "ok" | "review" | "installed" | "needs_linux" | "refused",
+ *   reason: string,
+ *   has_scripts?: boolean,
+ *   findings?: Array<Finding>,
+ *   dangerous_tools?: Array<string>,
+ *   tier?: string,
+ *   warnings?: Array<string>,
+ *   update?: UpdateFacts,
+ * }} Candidate
+ * @typedef {{
+ *   installed_commit: string,
+ *   installed_tier: string,
+ *   changed: boolean,
+ *   widened: Array<string>,
+ *   keeps_scripts: boolean,
+ *   files: {
+ *     added: Array<string>,
+ *     removed: Array<string>,
+ *     changed: Array<string>,
+ *   },
+ * }} UpdateFacts
+ * @typedef {{
+ *   preview_id: string,
+ *   origin: string,
+ *   commit: string,
+ *   source: string,
+ *   skills: Array<Candidate>,
+ *   kind?: string,
+ * }} Preview
+ * @typedef {{
+ *   id: string,
+ *   name: string,
+ *   status: string,
+ *   messages: Array<string>,
+ *   tier?: string,
+ *   disabled?: boolean,
+ * }} Outcome
  */
 
 /**
- * @typedef {{ title: string, text: string, truncated: boolean }} Doc
- * @typedef {Candidate & { path: string, origin: string, commit: string, source: string,
- *   compatibility?: string, allowed_tools?: string[], metadata?: Record<string, string>,
- *   files: { path: string, size: number }[], documents: Doc[],
- *   needs?: { name: string, secret: boolean, required: boolean, origin: string }[] }} Detail
+ * @typedef {{
+ *   title: string,
+ *   text: string,
+ *   truncated: boolean,
+ * }} Doc
+ * @typedef {Candidate & {
+ *   path: string,
+ *   origin: string,
+ *   commit: string,
+ *   source: string,
+ *   compatibility?: string,
+ *   allowed_tools?: Array<string>,
+ *   metadata?: Record<string, string>,
+ *   files: Array<{
+ *     path: string,
+ *     size: number,
+ *   }>,
+ *   documents: Array<Doc>,
+ *   needs?: Array<{
+ *     name: string,
+ *     secret: boolean,
+ *     required: boolean,
+ *     origin: string,
+ *   }>,
+ * }} Detail
  */
 
 /** @type {Preview | null} */
@@ -133,10 +192,11 @@ function render() {
       ? "ClawHub"
       : `${esc(current.origin)} at <code>${esc(current.commit.slice(0, 10))}</code>`;
   box.innerHTML = `<p class="muted">${from}:
-      ${current.skills.length} skills, ${ok} ready to ${updating ? "update" : "import"}. ${updating
-      ? "Each replaces the installed copy, keeps whether it is enabled and pinned, and is switched off if it now asks for more than before."
-      : `They will be installed under <code>${esc(current.source)}/</code>.`
-    }</p>
+      ${current.skills.length} skills, ${ok} ready to ${updating ? "update" : "import"}. ${
+        updating
+          ? "Each replaces the installed copy, keeps whether it is enabled and pinned, and is switched off if it now asks for more than before."
+          : `They will be installed under <code>${esc(current.source)}/</code>.`
+      }</p>
     <div class="row-actions">
       <button type="button" data-all>Select all that are ready</button>
       <button type="button" data-none>Select none</button>
@@ -147,7 +207,7 @@ function render() {
   count();
 }
 
-/** @returns {string[]} the ids ticked */
+/** @returns {Array<string>} the ids ticked */
 function picked() {
   return [...el("importList").querySelectorAll("[data-pick]:checked")].map(
     (b) => b.getAttribute("data-pick") ?? "",
@@ -196,7 +256,7 @@ async function preview(body, message, path = `${BASE}/preview`) {
   note(message);
   try {
     current = /** @type {Preview} */ (await write("POST", path, body));
-    const missed = /** @type {{ ref: string, reason: string }[]} */ (
+    const missed = /** @type {Array<{ ref: string, reason: string }>} */ (
       /** @type {any} */ (current).not_fetched ?? []
     );
     note(
@@ -206,6 +266,7 @@ async function preview(body, message, path = `${BASE}/preview`) {
       missed.length > 0,
     );
     render();
+    if (current.kind === "update") readyToUpdate();
   } catch (error) {
     note(error instanceof Error ? error.message : String(error), true);
   } finally {
@@ -217,11 +278,40 @@ async function preview(body, message, path = `${BASE}/preview`) {
 }
 
 /**
- * @typedef {{ ref: string, name: string, owner: string, summary: string, downloads: number,
- *   stars: number, categories: string[], suspicious: boolean, importable: boolean, why_not: string,
- *   url: string }} Hit
+ * After the newer versions were fetched and checked: tick the ones that are ready, so that one click on
+ * "Update" does it, and show the list. What changed is listed beside each, and one that needs review
+ * stays unticked until the user has read it.
  */
-/** @type {Hit[]} */
+function readyToUpdate() {
+  const list = el("importList");
+  for (const b of list.querySelectorAll("[data-pick]")) {
+    const box = /** @type {HTMLInputElement} */ (b);
+    const c = current?.skills.find((s) => s.id === box.dataset.pick);
+    box.checked = c?.status === "ok";
+  }
+  count();
+  note(
+    "Look at what changed, then press the Update button to install the newer versions.",
+  );
+  list.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+/**
+ * @typedef {{
+ *   ref: string,
+ *   name: string,
+ *   owner: string,
+ *   summary: string,
+ *   downloads: number,
+ *   stars: number,
+ *   categories: Array<string>,
+ *   suspicious: boolean,
+ *   importable: boolean,
+ *   why_not: string,
+ *   url: string,
+ * }} Hit
+ */
+/** @type {Array<Hit>} */
 let hits = [];
 let hubCursor = "";
 
@@ -232,11 +322,12 @@ async function searchHub(more) {
   el("hubSearch").setAttribute("disabled", "");
   note("Asking ClawHub…");
   try {
-    const found = /** @type {{ hits: Hit[], next_cursor: string | null }} */ (
-      await getJson(
-        `/api/skill-hub/search?q=${encodeURIComponent(q)}&safe=${safe}&cursor=${encodeURIComponent(more ? hubCursor : "")}`,
-      )
-    );
+    const found =
+      /** @type {{ hits: Array<Hit>, next_cursor: string | null }} */ (
+        await getJson(
+          `/api/skill-hub/search?q=${encodeURIComponent(q)}&safe=${safe}&cursor=${encodeURIComponent(more ? hubCursor : "")}`,
+        )
+      );
     hits = more ? [...hits, ...found.hits] : found.hits;
     hubCursor = found.next_cursor ?? "";
     note(hits.length ? "" : "ClawHub lists nothing for that.");
@@ -280,7 +371,7 @@ async function discard() {
     await write(
       "DELETE",
       `${BASE}/${encodeURIComponent(old.preview_id)}`,
-    ).catch(() => { });
+    ).catch(() => {});
 }
 
 async function install() {
@@ -306,7 +397,7 @@ async function install() {
     if (cell) cell.textContent = "importing…";
     note(`Importing ${i + 1} of ${ids.length}…`);
     try {
-      const answer = /** @type {{ results: Outcome[] }} */ (
+      const answer = /** @type {{ results: Array<Outcome> }} */ (
         await write("POST", `${BASE}/install`, {
           preview_id: current.preview_id,
           skills: [
@@ -342,7 +433,7 @@ async function install() {
     current?.kind === "update"
       ? `${installed} updated${failed ? `, ${failed} not` : ""}. Skills that were switched on stay on, unless the new version asks for more: those are switched off, and enabling them again is the usual confirmed step.`
       : `${installed} installed${failed ? `, ${failed} not` : ""}. Installed skills start disabled: enable one with ` +
-      "python -m brain.skills.manage enable <skill> (you are asked to confirm). The companion sees new skills at once.",
+          "python -m brain.skills.manage enable <skill> (you are asked to confirm). The companion sees new skills at once.",
     failed > 0 && installed === 0,
   );
 }
@@ -376,7 +467,10 @@ function needsHtml(d) {
 function updateHtml(d) {
   const u = d.update;
   if (!u) return "";
-  const list = (/** @type {string[]} */ names, /** @type {string} */ what) =>
+  const list = (
+    /** @type {Array<string>} */ names,
+    /** @type {string} */ what,
+  ) =>
     names.length
       ? `<p><b>${what} (${names.length})</b><br>${names.map((n) => `<code>${esc(n)}</code>`).join("<br>")}</p>`
       : "";
@@ -455,9 +549,18 @@ async function showDetail(id) {
   }
 }
 
-/** @typedef {{ id: string, name: string, source: string, installed: string, latest: string,
- *   status: string, reason: string }} UpdateRow */
-/** @type {UpdateRow[]} */
+/**
+ * @typedef {{
+ *   id: string,
+ *   name: string,
+ *   source: string,
+ *   installed: string,
+ *   latest: string,
+ *   status: string,
+ *   reason: string,
+ * }} UpdateRow
+ */
+/** @type {Array<UpdateRow>} */
 let updateRows = [];
 
 const STATUS_TEXT = {
@@ -475,7 +578,7 @@ async function checkUpdates() {
     "Asking each skill's source… (a repository that changed is fetched once to compare)",
   );
   try {
-    const answer = /** @type {{ skills: UpdateRow[] }} */ (
+    const answer = /** @type {{ skills: Array<UpdateRow> }} */ (
       await write("POST", "/api/skill-updates/check", {})
     );
     updateRows = answer.skills;
@@ -504,14 +607,16 @@ function renderUpdates() {
       <td><input type="checkbox" data-update-pick="${esc(r.id)}" ${r.status === "update" ? "" : "disabled"} aria-label="update ${esc(r.name)}"></td>
       <td><b>${esc(r.name)}</b><br><span class="muted">${esc(r.source)}</span></td>
       <td><code>${esc(r.installed)}</code>${r.latest && r.status === "update" ? ` → <code>${esc(r.latest)}</code>` : ""}</td>
-      <td class="${r.status === "update" ? "" : r.status === "error" ? "bad-text" : "muted"}">${esc(STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (r.status)] ?? r.status)}${r.reason ? `<br>${esc(r.reason)}` : ""}</td></tr>`,
+      <td class="${r.status === "update" ? "" : r.status === "error" ? "bad-text" : "muted"}">${esc(STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (r.status)] ?? r.status)}${r.reason ? `<br>${esc(r.reason)}` : ""}</td>
+      <td>${r.status === "update" ? `<button type="button" data-update-one="${esc(r.id)}">Update…</button>` : ""}</td></tr>`,
   );
   box.innerHTML = `<div class="row-actions">
       <button type="button" data-update-all>Select all with an update</button>
-      <button type="button" data-update-look>Look at the chosen updates</button>
+      <button type="button" data-update-look>Update the chosen skills…</button>
       <button type="button" data-update-clear>Clear this list</button>
     </div>
-    <table class="t"><tr><th></th><th>skill</th><th>installed → newest</th><th>state</th></tr>${rows.join("")}</table>`;
+    <table class="t"><tr><th></th><th>skill</th><th>installed → newest</th><th>state</th><th></th></tr>${rows.join("")}</table>
+    <p class="muted">An update is fetched and checked first, and you see what changed before anything is replaced.</p>`;
 }
 
 export function initSkillImport() {
@@ -526,6 +631,14 @@ export function initSkillImport() {
   delegate(upd, "click", "[data-update-clear]", () => {
     updateRows = [];
     renderUpdates();
+  });
+  delegate(upd, "click", "[data-update-one]", (button) => {
+    const id = button.getAttribute("data-update-one") ?? "";
+    preview(
+      { skills: [id] },
+      "Fetching the newer version and checking it…",
+      "/api/skill-updates/preview",
+    );
   });
   delegate(upd, "click", "[data-update-look]", () => {
     const skills = [...upd.querySelectorAll("[data-update-pick]:checked")].map(

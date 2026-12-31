@@ -282,9 +282,8 @@ class Router:
                 },
             )
             return escalate, capability, reason
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- flaky classification must never crash chat
+        # flaky classification must never crash chat
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Classifier failed (%s); defaulting to local execution", exc
             )
@@ -377,9 +376,8 @@ class Router:
                     source2, fixed = await pool.chat(repair, max_tokens=1024)
                 if reply_format.is_valid(fixed):
                     source, reply = source2, fixed
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 -- a failed repair must never lose the reply we already have
+            # a failed repair must never lose the reply we already have
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "Reply repair failed (%s); keeping the original reply", exc
                 )

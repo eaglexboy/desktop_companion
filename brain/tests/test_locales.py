@@ -39,6 +39,7 @@ SECTIONS = {
     },
     "speech": {"clause_words", "cues", "action_verbs", "action_forms"},
     "search": {"filler", "endings"},
+    "user_name": {"statements", "not_names"},
     "appearance": {
         "change_keywords", "revert_keywords", "rollback", "unlock_phrases",
         "generated_words", "switch_filler", "switch_words", "rebuild_words",
@@ -69,6 +70,9 @@ def test_references_and_patterns(tag):
         assert pattern.count("{language}") == 1
     for pattern, _sound in data.get("speech", {}).get("cues", ()):
         re.compile(pattern)
+    for pattern in data.get("user_name", {}).get("statements", ()):
+        assert pattern.count("{name}") == 1
+        re.compile(pattern.replace("{name}", "(x)"))
 
 
 def test_no_answer_means_both_yes_and_no():

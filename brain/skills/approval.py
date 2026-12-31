@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from brain.constants import MEGABYTE
+from brain.idle import gate as idle_gate
 from brain.language import is_rtl
 from brain.locales import words
 from brain.messages import interface_language, templates, ui
@@ -78,6 +79,10 @@ class Question:
     title: str
     lines: tuple[str, ...]  # exactly what a yes would allow
     choices: tuple[str, ...] = (ALLOW_ONCE, DENY)
+    # What a yes to an "access" question allows, as (tool, target) pairs, and the version of the skill's
+    # files it was asked about: structured, for an idle run, which records or checks them instead of asking.
+    items: tuple[tuple[str, str], ...] = ()
+    version: str = ""
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,9 @@ class ApprovalDesk:
     async def ask(self, question: Question) -> Answer:
         if self._closed:
             return Answer(DENY, "shutdown")
+        if (gate := idle_gate.current()) is not None:
+            # An idle run: nobody is there, so nothing is shown and nothing waits.
+            return gate(question)  # type: ignore[return-value]
         if len(self._pending) >= MAX_PENDING:
             self._record(
                 "permission.refused",

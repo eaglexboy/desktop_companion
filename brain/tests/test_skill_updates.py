@@ -131,7 +131,7 @@ def test_updating_replaces_the_files_and_keeps_the_provenance_current(world):
 def test_an_update_that_changes_nothing_or_renames_the_skill_is_not_offered(
     world,
 ):
-    repo, dest, importer = world
+    repo, _dest, importer = world
     repo.move_on()
     found = importer.preview_update(["skills/pdf-tools"])
     assert found["skills"][0]["status"] == "refused"

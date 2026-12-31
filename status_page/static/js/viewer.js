@@ -32,9 +32,9 @@ import {
  * @typedef {object} AccessoryRequest
  * @property {string} socket
  * @property {string} url
- * @property {number[]} offset
+ * @property {Array<number>} offset
  * @property {number} scale
- * @property {number[]} rotation
+ * @property {Array<number>} rotation
  * @property {string} skin
  */
 
@@ -68,7 +68,7 @@ export function createViewer(canvas, onStatus) {
 
   const loader = new GLTFLoader();
   const mixer = new THREE.AnimationMixer(new THREE.Object3D());
-  /** @type {Map<string, { clips: THREE.AnimationClip[], hips: number }>} */
+  /** @type {Map<string, { clips: Array<THREE.AnimationClip>, hips: number }>} */
   const libraries = new Map();
   /** @type {THREE.Object3D | null} */
   let body = null;
@@ -79,10 +79,10 @@ export function createViewer(canvas, onStatus) {
   let frames = {}; // where accessories go on the shown body
   /** @type {BodySkin | null} */
   let bodySkin = null; // the body's head and neck weights, for skinned accessories
-  /** @type {THREE.Object3D[]} */
+  /** @type {Array<THREE.Object3D>} */
   let accessories = [];
   let accessoryJob = 0;
-  /** @type {THREE.AnimationAction[]} */
+  /** @type {Array<THREE.AnimationAction>} */
   let actions = [];
   /** @type {THREE.AnimationClip | null} */
   let current = null; // the clip being played, so its cached bindings can be dropped
@@ -201,7 +201,7 @@ export function createViewer(canvas, onStatus) {
 
   /**
    * @param {string} url
-   * @returns {Promise<{ clips: THREE.AnimationClip[], hips: number }>}
+   * @returns {Promise<{ clips: Array<THREE.AnimationClip>, hips: number }>}
    */
   async function libraryClips(url) {
     let library = libraries.get(url);
@@ -232,7 +232,7 @@ export function createViewer(canvas, onStatus) {
     );
     const ratio =
       library.hips > 1e-6 && bodyHips > 1e-6 ? bodyHips / library.hips : 1;
-    /** @type {THREE.KeyframeTrack[]} */
+    /** @type {Array<THREE.KeyframeTrack>} */
     const tracks = [];
     let dropped = 0;
     for (const track of source.tracks) {
@@ -259,13 +259,13 @@ export function createViewer(canvas, onStatus) {
    * Shows the accessories that are model files, each fixed to its socket's bone (or skinned like the
    * body) so it moves with the clip. Returns the sockets drawn: one with no frame here, or a rotated
    * placement, is not drawn and is left to Preview.
-   * @param {AccessoryRequest[]} list
+   * @param {Array<AccessoryRequest>} list
    */
   async function setAccessories(list) {
     const job = ++accessoryJob;
     for (const item of accessories) item.removeFromParent();
     accessories = [];
-    /** @type {string[]} */
+    /** @type {Array<string>} */
     const shown = [];
     for (const entry of list) {
       const place = frames[entry.socket];

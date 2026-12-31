@@ -83,7 +83,8 @@ class STTCoordinator:
                 return "remote", await self._remote.transcribe(
                     wav_path, language=language
                 )
-            except Exception as exc:
+            # any remote failure falls back to local
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "remote STT failed (%s); falling back to local", exc
                 )

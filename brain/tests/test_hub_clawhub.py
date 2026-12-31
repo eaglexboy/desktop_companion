@@ -40,9 +40,21 @@ class Fake:
         )
         self.content_type = content_type
         self.owner = "byungkyu"
+        self.shared_slug = False  # several authors publish this slug
 
     def __call__(self, path, params):
         self.calls.append((path, params))
+        if (
+            self.shared_slug
+            and not params.get("owner")
+            and (
+                path.startswith("/api/v1/skills/") or path == "/api/v1/download"
+            )
+        ):
+            return httpx.Response(
+                409,
+                text='{"code":"AMBIGUOUS_SKILL_SLUG","message":"Found multiple skills with the slug"}',
+            )
         if path == "/api/v1/search":
             body = {
                 "results": [
@@ -125,6 +137,16 @@ def test_a_download_is_unpacked_and_its_version_returned(tmp_path):
     version = ClawHub(Fake()).download("byungkyu/firecrawl-api", tmp_path / "s")
     assert version == "1.2.9"
     assert (tmp_path / "s" / "SKILL.md").is_file()
+
+
+def test_a_slug_several_authors_share_is_fetched_by_its_owner(tmp_path):
+    fake = Fake()
+    fake.shared_slug = True
+    hub = ClawHub(fake)
+    assert hub.download("byungkyu/firecrawl-api", tmp_path / "s") == "1.2.9"
+    assert hub.latest_version("firecrawl-api", "byungkyu") == "1.2.9"
+    asked = [p for _, p in fake.calls if p]
+    assert asked and all(p["owner"] == "byungkyu" for p in asked)
 
 
 def test_a_skill_by_another_owner_or_kept_on_github_is_refused(tmp_path):

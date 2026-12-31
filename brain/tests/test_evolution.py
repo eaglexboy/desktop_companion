@@ -594,7 +594,7 @@ async def _publish(evolution, **look):
 async def test_the_companion_is_told_which_models_it_has_and_that_a_worn_one_keeps_its_colours(
     tmp_path, monkeypatch
 ):
-    _settings_, evolution = _evolution_on_custom_look(tmp_path, monkeypatch)
+    _, evolution = _evolution_on_custom_look(tmp_path, monkeypatch)
     await _publish(evolution, base_template="custom:miss")
     told = evolution.look_context()
     assert "You are wearing the installed model miss" in told

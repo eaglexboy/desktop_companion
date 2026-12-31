@@ -16,7 +16,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from brain.constants import deskmate_log_dir, MEGABYTE
+from brain.constants import MEGABYTE, deskmate_log_dir
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 MAX_BYTES = 5 * MEGABYTE

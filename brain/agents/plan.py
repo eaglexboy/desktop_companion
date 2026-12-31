@@ -15,7 +15,6 @@ what a run may touch is still asked about when it runs.
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 from collections.abc import Awaitable, Callable, Iterable
@@ -34,7 +33,7 @@ READ, WRITE, EXEC, NETWORK, CREDENTIALS, IRREVERSIBLE = (
     "credentials",
     "irreversible",
 )
-TOOLS = ("find_skill", "use_skill", "read_reference", "run")
+TOOLS = ("find_skill", "use_skill", "read_reference", "run", "save")
 # What an agent is for. A solo agent does a whole job itself and may turn out to be a planner;
 # a planner splits a job into tasks; a worker does one task of a plan and can never plan.
 SOLO, PLANNER, WORKER = "solo", "planner", "worker"
@@ -173,10 +172,21 @@ def _in_sandbox_tmp(path: str) -> bool:
     return path == "/tmp" or path.startswith("/tmp/")
 
 
+def _under(path: str, places: tuple[str, ...]) -> bool:
+    path = posixpath.normpath(path)
+    return any(path == p or path.startswith(p + "/") for p in places)
+
+
 def floor(
-    steps: list[dict[str, Any]], *, max_turns: int, working_area: Path
+    steps: list[dict[str, Any]],
+    *,
+    max_turns: int,
+    working_area: Path,
+    own: tuple[str, ...] = (),
 ) -> Oversight:
-    """The least oversight a plan may have, from what it contains."""
+    """The least oversight a plan may have, from what it contains. `own`: places in the sandbox that
+    are the task's alone, like its /tmp (the companion's own folder, for what it does on its own).
+    """
     reasons: list[str] = []
     level = LOW
     for step in steps:
@@ -187,7 +197,9 @@ def floor(
                 f"{step['what'] or step['tool']}: irreversible or credentials"
             )
         elif any(
-            not (_in_sandbox_tmp(p) or _inside(p, working_area))
+            not (
+                _in_sandbox_tmp(p) or _inside(p, working_area) or _under(p, own)
+            )
             for p in step["writes"]
         ):
             level = HIGH
@@ -211,6 +223,7 @@ async def clear(
     working_area: Path,
     is_available: Callable[[str], bool],
     review: Review | None = None,
+    own: tuple[str, ...] = (),
 ) -> tuple[list[dict[str, Any]], Oversight]:
     """The cleaned steps and their oversight, or PlanRejected. `is_available`
     says whether a named skill is installed and enabled."""
@@ -228,7 +241,9 @@ async def clear(
             # A skill's id is only known once the search has answered, so a step after the search
             # cannot name it yet; it is checked when the skill is loaded and run.
             step["skill"] = ""
-    oversight = floor(steps, max_turns=max_turns, working_area=working_area)
+    oversight = floor(
+        steps, max_turns=max_turns, working_area=working_area, own=own
+    )
     if review is not None and (
         oversight.level != LOW or len(steps) > MAX_STEPS // 2
     ):
@@ -237,9 +252,8 @@ async def clear(
         )
         try:
             verdict = await review(goal, summary)
-        except (
-            Exception
-        ):  # noqa: BLE001 -- a flaky reviewer leaves the floor as it is
+        # a flaky reviewer leaves the floor as it is
+        except Exception:  # noqa: BLE001
             verdict = None
         if verdict == "raise" and oversight.level != HIGH:
             oversight = raised(oversight, "the reviewer asked for more care")

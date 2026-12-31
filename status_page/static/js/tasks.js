@@ -10,21 +10,59 @@ const BASE = "/api/agent-tasks";
 const REFRESH_MS = 3_000;
 
 /**
- * @typedef {{ task_id: string, status: string, goal: string, turns: string, tokens: string,
- *   created_at: number, summary: string, error: string, provider: string | null,
- *   started_at: number | null, finished_at: number | null, elapsed_s: number | null,
- *   timeout_s: number, eta_s: number | null, oversight: { level?: string } }} Task
- * @typedef {{ ts: number, step: number, action: string, input: string | null,
- *   output: string | null }} LogLine
- * @typedef {{ dialogue_active: boolean, dedicated: boolean, backends: Record<string, {
- *   slots: number, agent_slots: number, agents_running: number, agents_waiting: number,
- *   on_loan: number, paused_for_s: number }> }} Capacity
+ * @typedef {{
+ *   task_id: string,
+ *   status: string,
+ *   goal: string,
+ *   turns: string,
+ *   tokens: string,
+ *   created_at: number,
+ *   summary: string,
+ *   error: string,
+ *   provider: string | null,
+ *   started_at: number | null,
+ *   finished_at: number | null,
+ *   elapsed_s: number | null,
+ *   timeout_s: number,
+ *   eta_s: number | null,
+ *   oversight: {
+ *     level?: string,
+ *   },
+ * }} Task
+ * @typedef {{
+ *   ts: number,
+ *   step: number,
+ *   action: string,
+ *   input: string | null,
+ *   output: string | null,
+ * }} LogLine
+ * @typedef {{
+ *   dialogue_active: boolean,
+ *   dedicated: boolean,
+ *   backends: Record<string, {
+ *     slots: number,
+ *     agent_slots: number,
+ *     agents_running: number,
+ *     agents_waiting: number,
+ *     on_loan: number,
+ *     paused_for_s: number,
+ *   }>,
+ * }} Capacity
  */
 
-/** @type {Task[]} */
+/** @type {Array<Task>} */
 let tasks = [];
-/** Tasks whose log is open, with the lines last fetched. @type {Map<string, LogLine[]>} */
-const open = new Map();
+/** The task shown in the modal, by id, and the full task and log last fetched for it. */
+let openTask = "";
+/** @type {{ task: Task, log: Array<LogLine> } | null} */
+let detail = null;
+/** The last HTML put in the modal, so an unchanged refresh leaves it (and its scroll positions) alone. */
+let shownHtml = "";
+const GOAL_CHARS = 140;
+
+/** @param {string} text @param {number} n */
+const short = (text, n) =>
+  text.length > n ? text.slice(0, n).trimEnd() + "…" : text;
 /** When the list was fetched, so the clocks can keep counting between refreshes. */
 let fetchedAt = Date.now();
 /** @type {ReturnType<typeof setInterval> | null} */
@@ -61,7 +99,7 @@ function timing(t) {
   return text;
 }
 
-/** @param {LogLine[]} lines */
+/** @param {Array<LogLine>} lines */
 function logView(lines) {
   if (!lines.length) return '<div class="empty">Nothing logged yet.</div>';
   return (
@@ -99,10 +137,36 @@ function capacityLine(c) {
 
 /** @param {string} id */
 async function fetchLog(id) {
-  const data = /** @type {{ log: LogLine[] }} */ (
+  const data = /** @type {Task & { log: Array<LogLine> }} */ (
     await getJson(`${BASE}/${encodeURIComponent(id)}`)
   );
-  open.set(id, data.log);
+  detail = { task: data, log: data.log };
+}
+
+/** @param {string} title @param {string} text */
+const block = (title, text) =>
+  `<h3>${esc(title)}</h3><pre class="task-text">${esc(text)}</pre>`;
+
+/** Fills the modal. Skipped when nothing changed; otherwise the log keeps where the reader had scrolled to. */
+function showDetail() {
+  if (!detail || detail.task.task_id !== openTask) return;
+  const { task, log } = detail;
+  el("taskDetailTitle").textContent = `${task.task_id} · ${task.status}`;
+  const html =
+    block("Input", task.goal) +
+    block("Output", task.error || task.summary || "Nothing yet.") +
+    `<h3>Log</h3>${logView(log)}`;
+  if (html === shownHtml) return;
+  const body = el("taskDetailBody");
+  const logBox = body.querySelector(".task-log");
+  const top = logBox ? logBox.scrollTop : 0;
+  const atEnd = logBox
+    ? logBox.scrollHeight - logBox.clientHeight - logBox.scrollTop < 4
+    : false;
+  body.innerHTML = html;
+  shownHtml = html;
+  const fresh = body.querySelector(".task-log");
+  if (fresh) fresh.scrollTop = atEnd && top > 0 ? fresh.scrollHeight : top;
 }
 
 /** @param {Task} t */
@@ -117,29 +181,26 @@ function row(t) {
       new Date(t.created_at * 1_000).toLocaleTimeString(),
     )}</span></td>
     <td><span class="dot ${t.status === "completed" ? "ok" : running ? "warn" : "bad"}" style="display:inline-block"></span> ${esc(t.status)}</td>
-    <td>${esc(t.goal)}${outcome ? `<br><span class="muted">${esc(outcome)}</span>` : ""}</td>
+    <td title="${esc(t.goal)}">${esc(short(t.goal, GOAL_CHARS))}${outcome ? `<br><span class="muted">${esc(short(outcome, GOAL_CHARS))}</span>` : ""}</td>
     <td class="muted">${timing(t)}</td>
     <td class="muted">turns ${esc(t.turns)}<br>tokens ${esc(t.tokens)}${level}</td>
-    <td><button type="button" data-log="${esc(t.task_id)}">${open.has(t.task_id) ? "Hide log" : "Log"}</button>
-    ${running ? `<button type="button" data-cancel="${esc(t.task_id)}">Stop</button>` : ""}</td></tr>${
-      open.has(t.task_id)
-        ? `<tr><td colspan="6">${logView(open.get(t.task_id) ?? [])}</td></tr>`
-        : ""
-    }`;
+    <td><button type="button" data-log="${esc(t.task_id)}">View</button>
+    ${running ? `<button type="button" data-cancel="${esc(t.task_id)}">Stop</button>` : ""}</td></tr>`;
 }
 
 async function load() {
   try {
     const data =
-      /** @type {{ enabled: boolean, queued?: number, tasks: Task[], capacity: Capacity }} */ (
+      /** @type {{ enabled: boolean, queued?: number, tasks: Array<Task>, capacity: Capacity }} */ (
         await getJson(BASE)
       );
     tasks = data.tasks;
     fetchedAt = Date.now();
-    for (const id of open.keys()) {
-      const t = tasks.find((x) => x.task_id === id);
-      if (t) await fetchLog(id);
-      else open.delete(id);
+    if (openTask && el("taskDetail", HTMLDialogElement).open) {
+      if (tasks.some((x) => x.task_id === openTask)) {
+        await fetchLog(openTask).catch(() => {});
+        showDetail();
+      }
     }
     el("tasksNote").textContent = data.enabled
       ? capacityLine(data.capacity) +
@@ -169,9 +230,27 @@ function render() {
 export function initTasks() {
   delegate(el("tasksTable"), "click", "[data-log]", async (button) => {
     const id = button.dataset.log ?? "";
-    if (open.has(id)) open.delete(id);
-    else await fetchLog(id).catch(() => open.set(id, []));
-    await load();
+    openTask = id;
+    detail = null;
+    shownHtml = "";
+    el("taskDetailTitle").textContent = id;
+    el("taskDetailBody").innerHTML = '<div class="empty">Loading…</div>';
+    el("taskDetail", HTMLDialogElement).showModal();
+    try {
+      await fetchLog(id);
+      showDetail();
+    } catch {
+      el("taskDetailBody").innerHTML =
+        '<div class="empty">Could not load that task.</div>';
+    }
+  });
+  const dialog = el("taskDetail", HTMLDialogElement);
+  el("taskDetailClose").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    openTask = "";
   });
   delegate(el("tasksTable"), "click", "[data-cancel]", async (button) => {
     try {

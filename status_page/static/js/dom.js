@@ -6,7 +6,7 @@
  * The element with this id, checked to be what the caller says it is.
  * @template {HTMLElement} [T=HTMLElement]
  * @param {string} id
- * @param {new (...args: never[]) => T} [type]
+ * @param {new (...args: Array<never>) => T} [type]
  * @returns {T}
  */
 export function el(id, type) {
@@ -38,7 +38,7 @@ export function delegate(root, type, selector, handler) {
  * Every element under `root` that matches `selector`.
  * @param {ParentNode} root
  * @param {string} selector
- * @returns {HTMLElement[]}
+ * @returns {Array<HTMLElement>}
  */
 export const all = (root, selector) =>
-  /** @type {HTMLElement[]} */ ([...root.querySelectorAll(selector)]);
+  /** @type {Array<HTMLElement>} */ ([...root.querySelectorAll(selector)]);

@@ -222,7 +222,7 @@ function formHtml(spec, body, options) {
         ${MATERIAL_LABEL[m] ?? label(m)}
       </option>`,
   );
-  const proportions = /** @type {ProportionName[]} */ (
+  const proportions = /** @type {Array<ProportionName>} */ (
     Object.keys(PROPORTIONS)
   ).map((name) =>
     proportionRow(

@@ -1301,6 +1301,7 @@ def test_nothing_outside_the_writing_pages_can_change_anything(settings):
                     "/api/skill-settings",
                     "/api/llm-setup/",
                     "/api/resources-setup/",
+                    "/api/idle/",
                 )
             ), route.path
     assert (

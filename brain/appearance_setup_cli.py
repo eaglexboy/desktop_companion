@@ -50,7 +50,7 @@ def _cmd_build_default(args: argparse.Namespace) -> None:
         settings = Settings.model_validate(
             tomllib.loads(path.read_text(encoding="utf-8"))
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- any failure is reported as JSON
         _print({"ok": False, "error": f"could not load {path}: {exc}"})
         return
 
@@ -68,7 +68,7 @@ def _cmd_build_default(args: argparse.Namespace) -> None:
         result = asyncio.run(
             compile_and_publish(settings, spec, is_user_present=lambda: True)
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- any failure is reported as JSON
         _print({"ok": False, "error": str(exc)[:500]})
         return
 

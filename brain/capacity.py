@@ -501,9 +501,8 @@ class InferenceCapacityGovernor:
         if callback is not None:
             try:
                 callback()
-            except (
-                Exception
-            ):  # noqa: BLE001 -- a task that cannot stop must not stop the companion
+            # a task that cannot stop must not stop the companion
+            except Exception:  # noqa: BLE001
                 logger.warning("a task did not stop when its loan ended")
 
     def status(self) -> dict:

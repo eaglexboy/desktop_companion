@@ -33,7 +33,7 @@
  * @property {string | null} reason
  */
 
-/** @type {PaletteKey[]} */
+/** @type {Array<PaletteKey>} */
 export const PALETTE_KEYS = [
   "primary",
   "secondary",
@@ -51,7 +51,7 @@ export const PROPORTIONS = {
   build: { min: 0.5, max: 1.5 },
 };
 
-/** @type {Socket[]} */
+/** @type {Array<Socket>} */
 export const SOCKETS = [
   "socket_head_top",
   "socket_eyes",
@@ -207,7 +207,7 @@ export function summary(spec) {
 
 /**
  * The clip to show first: the idle, else the first.
- * @param {Library[]} libraries
+ * @param {Array<Library>} libraries
  * @returns {ClipChoice | null}
  */
 export function defaultClip(libraries) {
@@ -300,9 +300,9 @@ export const surfaceReason = (body) =>
  * @param {Body} body
  */
 export function slotsFor(body) {
-  /** @type {Socket[]} */
+  /** @type {Array<Socket>} */
   const usable = [];
-  /** @type {MissingSlot[]} */
+  /** @type {Array<MissingSlot>} */
   const missing = [];
   for (const socket of SOCKETS) {
     const control = body.controls.accessories[socket];
@@ -334,10 +334,10 @@ export const isDirty = (spec, base) =>
 
 /**
  * Two groups: the looks you have had, and a new look on each body. `looks` is /api/looks.
- * @param {Body[]} bodies
+ * @param {Array<Body>} bodies
  * @param {Looks | null} looks
  * @param {Record<BodyKind, string>} [kindLabel]
- * @returns {StartGroup[]}
+ * @returns {Array<StartGroup>}
  */
 export function startGroups(bodies, looks, kindLabel = KIND_LABEL) {
   const had = (looks?.looks ?? []).map((l) => ({
@@ -360,9 +360,9 @@ export function startGroups(bodies, looks, kindLabel = KIND_LABEL) {
 /**
  * The groups reduced to the items that contain every word typed (any order, any case); a group
  * with nothing left is dropped.
- * @param {StartGroup[]} groups
+ * @param {Array<StartGroup>} groups
  * @param {string} query
- * @returns {StartGroup[]}
+ * @returns {Array<StartGroup>}
  */
 export function filterGroups(groups, query) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -379,7 +379,7 @@ export function filterGroups(groups, query) {
 
 /**
  * The text of the item with this value, or "".
- * @param {StartGroup[]} groups
+ * @param {Array<StartGroup>} groups
  * @param {string} value
  */
 export const startText = (groups, value) =>

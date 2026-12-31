@@ -61,14 +61,29 @@ from brain.config import (
     get_settings,
     subscribe_if_running,
 )
-from brain.events import bus, emit
+from brain.events import bus, emit, llm_purpose
 from brain.evolution import AvatarEvolution
+from brain.idle import wording
+from brain.idle.address import find_name
+from brain.idle.runner import IdleCompanion, Signals, Voice
+from brain.idle.store import APPROVED, DISMISSED, PENDING, IdleStore
 from brain.ipc.server import OverlayHub, welcome_config_subset
-from brain.language import TurnLanguage
-from brain.llm_pool import LLMPool, LocalLLMClient
-from brain.messages import set_gender_source, set_interface_language, ui
+from brain.language import TurnLanguage, language_name
+from brain.llm_pool import LLMPool, LocalLLMClient, thinking
+from brain.messages import (
+    interface_language,
+    message,
+    set_gender_source,
+    set_interface_language,
+    ui,
+)
 from brain.personality.manager import PersonalityManager
 from brain.personality.profiles import ProfileError
+from brain.personality.prompts import (
+    default_persona,
+    describe_mood,
+    describe_traits,
+)
 from brain.personality.reflect import run_reflection
 from brain.personality.state import PersonalityStore
 from brain.pipeline import (
@@ -80,6 +95,7 @@ from brain.pipeline import (
     _handle_presence_transition,
     _handle_presence_update,
     say_about_permissions,
+    say_to_user,
     task_finished,
     task_notice,
 )
@@ -116,6 +132,7 @@ from brain.skills.needs import needs_json
 from brain.skills.permissions import (
     PermissionStore,
     TaskGrant,
+    describe,
     describe_stored,
 )
 from brain.skills.registry import SkillRegistry
@@ -204,6 +221,8 @@ def build_app_state(settings: Settings | None = None) -> AppState:
     ) -> None:
         state = state_holder["state"]
         state.interaction_active = interaction_state == "active"
+        if state.interaction_active:
+            state.note_activity()
         state.capacity.set_interacting(state.interaction_active)
         await state.tasks.refresh_presence()
 
@@ -343,6 +362,9 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         skill_env=SkillEnvStore(settings.skill_env_path),
         wsl2_allowed=lambda: state_holder["state"].settings.skills.wsl2_allowed,
     )
+    idle_store = IdleStore(
+        settings.personality_db_path, limit=settings.idle.wish_limit
+    )
     tasks = _build_tasks(
         settings,
         state_holder,
@@ -376,6 +398,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         skill_catalog=catalog,
         skill_runtime=runtime,
         tasks=tasks,
+        idle_store=idle_store,
         language=language,
         personalities=PersonalityManager(
             settings,
@@ -389,8 +412,127 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         ),
     )
     state_holder["state"] = state
+    state.idle = _build_idle(state_holder, router, idle_store, tasks)
     router.observe_capacity(state.capacity)
     return state
+
+
+def _build_idle(state_holder, router, idle_store, tasks) -> IdleCompanion:
+    """What the companion does on its own while nobody is using it."""
+
+    def now_state() -> AppState:
+        return state_holder["state"]
+
+    def away() -> bool | None:
+        bridge = now_state().desktop_bridge
+        if bridge is None:
+            return None
+        return bridge.state != PresenceState.ACTIVE
+
+    def persona() -> str:
+        # The same character the chat speaks with: description, every trait
+        # that leans one way, and the mood, not only the strongest traits.
+        store = now_state().store
+        name = store.get_identity_name()
+        text = store.get_persona().strip()
+        parts = [
+            (
+                text + ("" if name in text else f" Your name is {name}.")
+                if text
+                else default_persona(name)
+            )
+        ]
+        traits = describe_traits(store.get_traits())
+        if traits:
+            parts.append("Your personality: " + "; ".join(traits) + ".")
+        mood = describe_mood(store.get_mood())
+        parts.append(
+            "Your current mood: "
+            + ("; ".join(mood) if mood else "neutral, nothing stands out")
+            + "."
+        )
+        return " ".join(parts)
+
+    def backend_for(choice: str) -> str:
+        preference = (
+            now_state().settings.agents.backend if choice == "auto" else choice
+        )
+        return router.agent_backend(preference)
+
+    def address() -> str:
+        """ ", Ann" from a name in the user's memory notes, else ", sir" or
+        ", ma'am" from the gender noted for them, else nothing."""
+        state = now_state()
+        language = state.language.autonomous()
+        notes = sorted(
+            state.store.all_memory_notes(), key=lambda n: not n[1]
+        )  # pinned first, newest first within each
+        if name := find_name(note.note for note, _ in notes):
+            return message(language, "idle.address.name", name=name)
+        return message(language, "idle.address")
+
+    async def say(text: str) -> None:
+        state = now_state()
+        await say_to_user(state, text, aloud=state.settings.idle.ask_aloud)
+
+    def question(
+        skill_id: str, items: tuple[tuple[str, str], ...]
+    ) -> tuple[str, tuple[str, ...]]:
+        lines = tuple(
+            describe(tool, target, interface_language())
+            for tool, target in items
+        )
+        return (
+            ui("ask.idle.title", skill=skill_id),
+            (*lines, ui("ask.idle.only")),
+        )
+
+    async def word(skill_id: str, address_: str) -> str | None:
+        state = now_state()
+        language = state.language.autonomous()
+        prompt = wording.build_prompt(
+            persona(), language_name(language), skill_id, address_
+        )
+        with llm_purpose("idle"):
+            _, text = await state.local_pool.chat(
+                [{"role": "user", "content": prompt}], max_tokens=120
+            )
+        return text
+
+    voice = Voice(
+        say=say,
+        ask=lambda q: now_state().approvals.ask(q),
+        skill_enabled=lambda skill_id: skill_available(
+            now_state().skill_catalog, skill_id
+        ),
+        address=address,
+        fixed=lambda address_, skill: message(
+            now_state().language.autonomous(),
+            "idle.ask.say",
+            address=address_,
+            skill=skill,
+        ),
+        question=question,
+        word=word,
+    )
+
+    return IdleCompanion(
+        idle_store,
+        lambda: now_state().settings,
+        tasks,
+        Signals(
+            quiet_s=lambda: time.monotonic() - now_state().last_activity,
+            away=away,
+            interacting=lambda: now_state().interaction_active,
+            persona=persona,
+            backend_for=backend_for,
+        ),
+        record=lambda event, **fields: AuditLog(
+            now_state().settings.skill_audit_dir
+        ).write(event, **fields),
+        voice=voice,
+        personality=lambda: now_state().personalities.active_id,
+    )
 
 
 def _build_tasks(
@@ -399,11 +541,18 @@ def _build_tasks(
     """The agent task manager, wired to the model, the skills and the user."""
 
     async def chat(messages, max_tokens, backend):
+        current = state_holder["state"].settings
+        # a request that is let to think with no cap may take far longer than a task's usual
+        long = thinking.get() is not None
         return await router.agent_chat(
             messages,
             max_tokens=max_tokens,
             backend=backend,
-            timeout_s=state_holder["state"].settings.agents.request_timeout_s,
+            timeout_s=(
+                current.idle.request_timeout_s
+                if long
+                else current.agents.request_timeout_s
+            ),
         )
 
     routing = router.routing_chat()
@@ -548,6 +697,8 @@ async def lifespan(app: FastAPI):
         state.settings
     )  # a preview never outlives the process that made it
 
+    idle = state.idle
+    assert idle is not None  # built with the state
     background = [
         asyncio.create_task(_render_missing_look_thumbnails(state)),
         asyncio.create_task(_reflection_loop(state)),
@@ -556,6 +707,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_gc_loop(state)),
         asyncio.create_task(_token_loop(state)),
         asyncio.create_task(_tts_keep_warm_loop(state)),
+        asyncio.create_task(idle.run()),
     ]
     if state.desktop_bridge is not None:
         background.append(asyncio.create_task(state.desktop_bridge.run()))
@@ -1113,6 +1265,174 @@ async def api_cancel_plan(plan_id: str):
     return {"plan_id": plan_id, "cancelled": True}
 
 
+class IdleWishRequest(BaseModel):
+    decision: str  # "approved", "dismissed" or "pending"
+
+
+def _idle(state: AppState) -> tuple[IdleCompanion, IdleStore]:
+    assert state.idle is not None and state.idle_store is not None
+    return state.idle, state.idle_store
+
+
+@app.get("/api/idle")
+async def api_idle():
+    """The companion's own time: whether it is on, what it may spend, what it
+    refused for want of an approval (for the user to approve for next time),
+    and its private log."""
+    state = _state(app)
+    idle, store = _idle(state)
+    cfg = state.settings.idle
+    return {
+        "enabled": cfg.enabled,
+        "backend": cfg.backend,
+        "budget": idle.budget_view(),
+        "running": state.tasks.idle_tasks(),
+        "wishes": [w.view() for w in store.wishes()],
+        "suggestions": store.suggestions(),
+        "runs": [_idle_run(state, run) for run in store.runs(20)],
+        "thoughts": (
+            store.thoughts(30, notes_only=True) if cfg.monologue else []
+        ),
+    }
+
+
+def _idle_run(state: AppState, run: dict) -> dict:
+    """A run, with how its task is going."""
+    task = state.tasks.get(run["task_id"]) if run.get("task_id") else None
+    return {
+        **run,
+        "status": task.status if task else "",
+        "summary": task.summary if task else "",
+        "error": task.error if task else "",
+        "turns": task.turns_used if task else 0,
+        "tokens": task.tokens_used if task else 0,
+    }
+
+
+@app.get("/api/idle/runs/{task_id}")
+async def api_idle_run(task_id: str):
+    """One thing it did on its own: what it thought, request by request, and
+    each step it took (the same log as the Tasks list)."""
+    state = _state(app)
+    idle, store = _idle(state)
+    run = next((r for r in store.runs(200) if r["task_id"] == task_id), None)
+    if run is None:
+        raise HTTPException(404, "no such run")
+    log = state.tasks.logs(task_id)
+    task = state.tasks.get(task_id)
+    ended = (task.finished_at if task else None) or time.time()
+    saved = set()
+    for line in log:
+        if line["action"] == "save":
+            try:
+                path = json.loads(line["input"] or "{}").get("path")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(path, str):
+                saved.add(path.replace("\\", "/").lstrip("/"))
+    files = await asyncio.to_thread(idle.home().files)
+    return {
+        "run": _idle_run(state, run),
+        "prompt": store.prompt_of(task_id),
+        "thoughts": store.thoughts_of(task_id),
+        "log": log,
+        "wishes": [w.view() for w in store.wishes_of_run(run["run_id"])],
+        # what it wrote or changed during this run: saved by it, or modified while it was going
+        "files": [
+            f.view()
+            for f in files
+            if f.path in saved or run["started_at"] <= f.modified <= ended + 2
+        ],
+    }
+
+
+@app.get("/api/idle/home")
+async def api_idle_home():
+    """What the companion has kept in its own folder, newest first, for the user to read."""
+    idle, _ = _idle(_state(app))
+    home = idle.home()
+    files = await asyncio.to_thread(home.files)
+    return {
+        "folder": str(home.folder),
+        "files": [f.view() for f in files],
+    }
+
+
+@app.get("/api/idle/home/file")
+async def api_idle_home_file(path: str):
+    idle, _ = _idle(_state(app))
+    read = await asyncio.to_thread(idle.home().read, path)
+    if read is None:
+        raise HTTPException(404, "no such file")
+    text, cut = read
+    return {"path": path, "text": text, "cut": cut}
+
+
+@app.post("/api/idle/suggestions/{suggestion_id}")
+async def api_idle_suggestion(suggestion_id: int, req: IdleWishRequest):
+    """Done with a skill the companion suggested (it has been looked at, or is not wanted): it stays out of
+    the list, and is not suggested again. Nothing is installed by this."""
+    _, store = _idle(_state(app))
+    if req.decision not in ("dismissed", "pending"):
+        raise HTTPException(422, "decision must be dismissed or pending")
+    if not store.decide_suggestion(
+        suggestion_id, DISMISSED if req.decision == "dismissed" else PENDING
+    ):
+        raise HTTPException(404, "no such suggestion")
+    return {"id": suggestion_id, "status": req.decision}
+
+
+@app.post("/api/idle/wishes/{wish_id}")
+async def api_idle_wish(wish_id: int, req: IdleWishRequest):
+    """The user's answer to something the companion wanted while alone: allow it
+    for idle use from now on, dismiss it, or put it back. This is not an
+    "always allow" for the user's own requests."""
+    state = _state(app)
+    _, store = _idle(state)
+    status = {
+        "approved": APPROVED,
+        "dismissed": DISMISSED,
+        "pending": PENDING,
+    }.get(req.decision)
+    if status is None:
+        raise HTTPException(
+            422, "decision must be approved, dismissed or pending"
+        )
+    wish = next((w for w in store.wishes() if w.id == wish_id), None)
+    if wish is None:
+        raise HTTPException(404, "no such wish")
+    if status == APPROVED and wish.flagged:
+        raise HTTPException(
+            409,
+            "its files have findings: review them on this page first, then it can ask again",
+        )
+    store.decide(wish_id, status)
+    AuditLog(state.settings.skill_audit_dir).write(
+        "idle.decided",
+        skill=wish.skill_id,
+        tool=wish.tool_name,
+        target=wish.target,
+        decision=status,
+        by="api",
+    )
+    return {"id": wish_id, "status": status}
+
+
+@app.delete("/api/idle/wishes/{wish_id}")
+async def api_idle_forget_wish(wish_id: int):
+    _, store = _idle(_state(app))
+    if not store.forget(wish_id):
+        raise HTTPException(404, "no such wish")
+    return {"id": wish_id, "removed": True}
+
+
+@app.post("/api/idle/stop")
+async def api_idle_stop():
+    """Stops what the companion is doing on its own, now."""
+    idle, _ = _idle(_state(app))
+    return {"stopped": idle.stop_for_user()}
+
+
 @app.post("/api/skills/permissions/test")
 async def api_test_permission_prompt():
     """Shows a sample question on the overlay and returns the answer, to check
@@ -1385,8 +1705,8 @@ async def personalities_engine_settings(name: str):
     try:
         found = await _state(app).personalities.engine_settings(name)
     except (
-        Exception
-    ) as exc:  # noqa: BLE001 -- the engine's own failure, shown as is
+        Exception  # noqa: BLE001 -- the engine's own failure, shown as is
+    ) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"the engine did not answer ({type(exc).__name__})",
@@ -1426,8 +1746,8 @@ async def personalities_voice_preview(req: VoicePreviewRequest):
     except ProfileError as exc:
         raise _profile_error(exc) from None
     except (
-        Exception
-    ) as exc:  # noqa: BLE001 -- the engine's own failure, shown as is
+        Exception  # noqa: BLE001 -- the engine's own failure, shown as is
+    ) as exc:
         raise HTTPException(
             status_code=502, detail=f"{type(exc).__name__}: {exc}"[:300]
         ) from None

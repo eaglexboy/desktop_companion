@@ -44,6 +44,22 @@ request_timeout: contextvars.ContextVar[float | None] = contextvars.ContextVar(
 json_reply: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "llm_json_reply", default=False
 )
+
+
+@dataclass(frozen=True)
+class Thinking:
+    """Asks a local server to think for these requests, whatever `[llm.local]
+    reasoning` says, with no cap on how long (`limit` None) or up to `limit`
+    tokens for thinking and answer together. `sink` is given each request's
+    thinking text. Set by whatever runs the companion's own idle time."""
+
+    limit: int | None = None
+    sink: Callable[[str], None] | None = None
+
+
+thinking: contextvars.ContextVar[Thinking | None] = contextvars.ContextVar(
+    "llm_thinking", default=None
+)
 # What a server that does not know `response_format` answers.
 _REFUSED_REQUEST = (400, 422)
 
@@ -139,6 +155,7 @@ class LocalLLMClient(LLMClient):
             not json_reply.get()
             or self._no_json_mode
             or self._config.reasoning
+            or thinking.get() is not None
             or "response_format" in payload
         ):
             return await self._post(payload)
@@ -168,13 +185,21 @@ class LocalLLMClient(LLMClient):
             **self._config.extra_body,
             **kwargs,
         }
-        if self._config.reasoning:
+        asked = thinking.get()
+        if self._config.reasoning or asked is not None:
             template_kwargs = dict(payload.get("chat_template_kwargs") or {})
             template_kwargs["enable_thinking"] = True
             payload["chat_template_kwargs"] = template_kwargs
-            payload["max_tokens"] = (
-                max_tokens + self._config.reasoning_extra_tokens
-            )
+            if asked is None:
+                payload["max_tokens"] = (
+                    max_tokens + self._config.reasoning_extra_tokens
+                )
+            elif asked.limit is None:
+                payload.pop(
+                    "max_tokens", None
+                )  # the server's own limit: its context
+            else:
+                payload["max_tokens"] = asked.limit
         started = time.monotonic()
         try:
             response = await self._send(payload)
@@ -210,6 +235,13 @@ class LocalLLMClient(LLMClient):
                 "has_reasoning": bool(reasoning),
             },
         )
+        if reasoning and asked is not None and asked.sink is not None:
+            try:
+                asked.sink(str(reasoning))
+            except (
+                Exception
+            ):  # keeping the thinking must never fail the request
+                logger.exception("could not keep the model's thinking")
         if reasoning:
             emit(
                 "llm.reasoning",
@@ -458,9 +490,8 @@ class LLMPool:
                         entry.name, estimate_message_tokens(messages, reply)
                     )
                 return entry.name, reply
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 -- deliberately blanket, see policy above
+            # deliberately blanket, see policy above
+            except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 if (
                     asked := retry_after_s(exc)

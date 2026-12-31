@@ -47,12 +47,18 @@ function showResult(text, bad = false) {
 const reason = (e) => (e instanceof Error ? e.message : String(e));
 
 /**
- * @typedef {{ path: string[], fields: { key: string, value: unknown }[] }} Group
+ * @typedef {{
+ *   path: Array<string>,
+ *   fields: Array<{
+ *     key: string,
+ *     value: unknown,
+ *   }>,
+ * }} Group
  */
 
 async function refreshList() {
   try {
-    const d = /** @type {{ groups: Group[] }} */ (
+    const d = /** @type {{ groups: Array<Group> }} */ (
       await getJson("/api/config/get")
     );
     const sources = d.groups
@@ -65,20 +71,18 @@ async function refreshList() {
       )
       .map((g) => ({
         name: g.path[3],
-        url: String(
-          g.fields.find((f) => f.key === "url")?.value ?? "",
-        ),
+        url: String(g.fields.find((f) => f.key === "url")?.value ?? ""),
       }));
     r.list.innerHTML = sources.length
       ? '<table class="t"><tr><th>name</th><th>url</th><th></th></tr>' +
-      sources
-        .map(
-          (s) =>
-            `<tr><td><b>${esc(s.name)}</b></td><td class="muted">${esc(s.url)}</td>` +
-            `<td><button type="button" data-remove="${esc(s.name)}">Remove</button></td></tr>`,
-        )
-        .join("") +
-      "</table>"
+        sources
+          .map(
+            (s) =>
+              `<tr><td><b>${esc(s.name)}</b></td><td class="muted">${esc(s.url)}</td>` +
+              `<td><button type="button" data-remove="${esc(s.name)}">Remove</button></td></tr>`,
+          )
+          .join("") +
+        "</table>"
       : '<p class="muted">No sidecars configured yet.</p>';
   } catch (e) {
     r.list.innerHTML = `<p class="muted">Could not load what is configured (${esc(reason(e))}).</p>`;
@@ -104,12 +108,13 @@ async function test() {
   /** @type {HTMLButtonElement} */ (r.save).disabled = true;
   showResult("Testing…");
   try {
-    const result = /** @type {{ ok: boolean, error?: string, rows?: number }} */ (
-      await write("POST", "/api/resources-setup/test", {
-        url: c.url,
-        token: c.token,
-      })
-    );
+    const result =
+      /** @type {{ ok: boolean, error?: string, rows?: number }} */ (
+        await write("POST", "/api/resources-setup/test", {
+          url: c.url,
+          token: c.token,
+        })
+      );
     if (result.ok) {
       showResult(
         `It answered (${result.rows} row${result.rows === 1 ? "" : "s"}). You can add it now.`,
@@ -138,7 +143,9 @@ async function save() {
       await getJson("/api/config/get")
     );
     await write("PUT", "/api/resources-setup/save", { ...c, hash: d.hash });
-    showResult("Added. Restart the Admin app (Settings page) for it to take effect.");
+    showResult(
+      "Added. Restart the Admin app (Settings page) for it to take effect.",
+    );
     /** @type {HTMLInputElement} */ (r.name).value = "";
     /** @type {HTMLInputElement} */ (r.url).value = "";
     /** @type {HTMLInputElement} */ (r.token).value = "";

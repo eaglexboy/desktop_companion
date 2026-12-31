@@ -201,6 +201,7 @@ details.rawmsg > summary {
 
 .task-log {
   max-height: 22rem;
+  resize: vertical;
   margin: 0;
   overflow: auto;
   font-size: 0.8rem;
@@ -272,7 +273,10 @@ details.rawmsg > summary {
 }
 
 .skill-detail {
-  width: min(60rem, 94vw);
+  width: min(90rem, 96vw);
+  min-width: min(24rem, 96vw);
+  max-width: 98vw;
+  resize: both;
   max-height: 90vh;
   overflow: auto;
   color: inherit;
@@ -280,6 +284,15 @@ details.rawmsg > summary {
   border: 0.0625rem solid var(--muted);
   border-radius: 0.5rem;
   padding: 1rem;
+}
+.skill-detail .task-text {
+  max-height: 18rem;
+  resize: vertical;
+  margin: 0 0 0.5rem;
+  overflow: auto;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .skill-detail::backdrop {
   background: rgb(0 0 0 / 55%);

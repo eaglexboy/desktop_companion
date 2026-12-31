@@ -843,6 +843,70 @@ class AgentsConfig(StrictModel):
     )  # the whole plan, likewise; 0 = only the tasks' own limits
 
 
+class IdleConfig(StrictModel):
+    """What the companion may do on its own while nobody is using it (brain/idle/). Off by default.
+
+    It only ever uses skills that are enabled, and only with access the user already allowed, or has approved
+    for idle use. Anything else it would have needed is listed for the user to approve (Admin, Skills) and is
+    refused until then: nobody is there to ask. It never speaks about it unprompted.
+    """
+
+    enabled: bool = False
+    # Quiet time (no chat, voice or interaction mode) before it may start something.
+    min_idle_s: int = Field(default=900, ge=30)
+    # Also require the desktop to be idle or away (presence), not just the companion.
+    require_user_away: bool = True
+    check_interval_s: int = Field(default=60, ge=5)
+    # Minimum gap between two things it starts.
+    cooldown_s: int = Field(default=1800, ge=0)
+    max_runs_per_day: int = Field(default=0, ge=0)  # 0 = no limit
+    # Where its model requests go: "local" (never leaves this machine), "auto" (as [agents] backend) or "cloud".
+    backend: Literal["local", "auto", "cloud"] = "local"
+    # Tokens per rolling 24 hours, estimated like a task's. None = unlimited. 0 = none allowed.
+    local_token_budget_per_day: int | None = Field(default=None, ge=0)
+    cloud_token_budget_per_day: int | None = Field(default=20_000, ge=0)
+    # Limits of one thing it starts, as for a task.
+    max_turns: int = Field(default=15, ge=1, le=100)
+    # 0 = no cap per run (the daily budget still applies).
+    max_tokens: int = Field(default=60_000, ge=0)
+    timeout_s: float = Field(default=600.0, ge=10.0)
+    # It keeps a private log of what it thought and did (never spoken).
+    monologue: bool = True
+    wish_limit: int = Field(default=200, ge=10)  # wishes kept in the list
+    # Let the local model think while it works on its own, whatever `[llm.local] reasoning` says, and keep what
+    # it thought with the run (Admin app, Skills, "On its own"). `think_token_limit` caps thinking and answer
+    # together for each request; unset = no cap, so nothing is cut short (the model's own context is the limit).
+    # Only for the local model: a cloud model is never given an uncapped request.
+    think: bool = True
+    think_token_limit: int | None = Field(default=None, ge=256)
+    # How long one of its model requests may take while it thinks, in seconds (instead of [agents] request_timeout_s).
+    request_timeout_s: float = Field(default=1800.0, ge=10.0)
+    # The companion's own folder for files it makes and keeps (seen by its commands as /home/companion). Empty:
+    # `companion_home` inside `storage.workspace_dir`. Each personality gets its own folder inside it. A file it wrote there is never run without your approval.
+    home_dir: str = ""
+    home_max_mb: int = Field(default=200, ge=1)
+    # When it wants to do something and no installed skill fits, it may search the public skill hub (ClawHub; only
+    # its search words leave this machine) and leave a link for you to review in Admin, Skills, "On its own".
+    # It never downloads or installs anything: you do, for the next run.
+    suggest_skills: bool = True
+    # When it has been refused access it wanted and you are at the computer but have not talked to it for
+    # `min_idle_s`, it may ask you, once, to approve that skill for idle use: a question on screen, spoken
+    # aloud unless `ask_aloud` is off. These are the only times it speaks; what it thinks stays private.
+    ask_user: bool = True
+    ask_aloud: bool = True
+    # The spoken line: "fixed" wording, or "model" (written by the local model, and only while
+    # `local_token_budget_per_day` is unset, so it costs nothing; otherwise the fixed wording is used).
+    ask_wording: Literal["fixed", "model"] = "model"
+    ask_cooldown_s: int = Field(default=3600, ge=0)  # between any two questions
+    ask_max_per_day: int = Field(default=3, ge=0)
+    ask_reask_s: int = Field(
+        default=604_800, ge=0
+    )  # before asking again about a skill you declined
+    ask_timeout_s: int = Field(
+        default=600, ge=10
+    )  # an unanswered question is withdrawn
+
+
 class Settings(StrictModel):
     general: GeneralConfig = Field(default_factory=GeneralConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -856,6 +920,7 @@ class Settings(StrictModel):
     status: StatusConfig = Field(default_factory=StatusConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
+    idle: IdleConfig = Field(default_factory=IdleConfig)
     language: LanguageConfig = Field(default_factory=LanguageConfig)
 
     # --- Derived paths (storage.workspace_dir = ephemeral scratch,

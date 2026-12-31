@@ -20,6 +20,7 @@ the agent nothing but the time.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import re
@@ -27,7 +28,7 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from brain.agents import dag, report
 from brain.agents import plan as planning
@@ -41,6 +42,11 @@ from brain.capacity import (
 )
 from brain.constants import MEGABYTE
 from brain.events import emit
+from brain.idle import gate as idle_gate
+from brain.idle.executes import files_run, runs_inline_code
+from brain.idle.home import CompanionHome
+from brain.idle.suggest import MAX_PER_RUN, Suggester
+from brain.idle.suggest import NOTE as SUGGEST_NOTE
 from brain.language import language_name
 from brain.llm_pool import (
     EmptyReply,
@@ -54,10 +60,18 @@ from brain.skills.approval import (
     ALLOW_ONCE,
     ALWAYS_ALLOW,
     DENY,
+    Answer,
     Question,
 )
-from brain.skills.permissions import Access, PermissionDenied, TaskGrant
+from brain.skills.permissions import (
+    RUN_FILE,
+    Access,
+    PermissionDenied,
+    TaskGrant,
+    describe,
+)
 from brain.skills.runtime import SkillNotRunnable, SkillRuntime
+from brain.skills.sandbox import SANDBOX_HOME
 from brain.skills.selection import SelectionError, SkillCatalog
 from brain.skills.step_programs import programs_of
 
@@ -90,6 +104,21 @@ Chat = Callable[
 ]
 Announce = Callable[[str, dict], Awaitable[None]]
 
+
+# For a task the companion started on its own: where it may keep what it makes.
+HOME_NOTE = (
+    "/home/companion is your own folder, and what you keep there stays for next time and for the user to "
+    "read later. Write a file there with the save action: "
+    '{{"action": "save", "path": "notes/today.txt", "content": "...", "append": false}} (path relative to '
+    'the folder; at most 100000 characters at a time, so add to a long file with "append": true). Commands '
+    "may read what is there, and may write to it too. /tmp/task is only for this task and is emptied when "
+    "it ends. You may write code, but you may not run it yourself: a program given on the command line "
+    "(python3 -c, bash -c, node -e, an awk program) is not run at all, and running a file you wrote needs "
+    "the user's approval, which they give later, on another day: do not plan on it. Run only programs "
+    "that are already there, such as curl or the skill's own commands. Do not list /home/companion or "
+    '/tmp/task in "read" or "write": they are always there. Each part of a command is at most {part} '
+    "characters. Say in your summary what you kept."
+)
 
 # A page's or a file's language otherwise becomes the answer's.
 LANGUAGE_NOTE = (
@@ -199,11 +228,20 @@ def word_count(text: str) -> int:
     return len(_UNSPACED.sub(" ", text).split()) + unspaced // 2
 
 
-def _not_in_tmp(paths: tuple[str, ...]) -> tuple[str, ...]:
+def _not_in_tmp(
+    paths: tuple[str, ...], own: tuple[str, ...] = ()
+) -> tuple[str, ...]:
     """The sandbox's own /tmp is private to the command and always there: asking
     to be given a /tmp folder of the user's computer would be asking for the wrong thing.
+    The same for `own`: the companion's folder, shown to its commands without asking.
     """
-    return tuple(p for p in paths if p != "/tmp" and not p.startswith("/tmp/"))
+    return tuple(
+        p
+        for p in paths
+        if p != "/tmp"
+        and not p.startswith("/tmp/")
+        and not any(p == o or p.startswith(o + "/") for o in own)
+    )
 
 
 def _clip(text: str, limit: int = MAX_OBSERVATION) -> str:
@@ -303,6 +341,8 @@ class AgentRun:
         role: str = planning.SOLO,
         language: str = "",
         context: str = "",
+        home: CompanionHome | None = None,
+        suggester: Suggester | None = None,
     ) -> None:
         planning.tools_for(role)  # refuses an unknown role
         self.role = role
@@ -314,6 +354,10 @@ class AgentRun:
         self._backend = backend
         self._area = working_area
         self._folders = TaskFolders(working_area)
+        self._home = (
+            home  # the companion's own folder, for a task it started itself
+        )
+        self._suggester = suggester
         self._grant = grant
         self._rejected_plans = 0
         system = SYSTEM.format(
@@ -323,6 +367,10 @@ class AgentRun:
             system = system.replace(
                 '- {"action": "done"', PLAN_HELP + '- {"action": "done"', 1
             )
+        if home is not None:
+            system += "\n\n" + HOME_NOTE.format(part=MAX_COMMAND_PART)
+        if suggester is not None:
+            system += "\n\n" + SUGGEST_NOTE.format(limit=MAX_PER_RUN)
         if role == planning.WORKER:
             system += "\n\n" + WORKER_NOTE.format(context=context)
         if language:
@@ -696,15 +744,21 @@ class AgentRun:
             return 'Send a plan first: {"action": "plan", "steps": [...]}.'
         if name == planning.PLAN_TOOL:
             return await self._propose(action)
+        if name == "suggest_skill" and self._suggester is not None:
+            return await self._suggest(action)
         if name not in planning.TOOLS:
             return f"Unknown action {name!r}. Tools: plan, {', '.join(planning.TOOLS)}, done, fail."
+        if name == "save":
+            return await self._save(action)
         if name not in self._planned and name not in LOOKING_UP:
             self._escalate(f"tool:{name}", f"{name} was not in the plan")
         wanted = planning.classes_of(
             name,
             {
                 "network": action.get("network") is True,
-                "writes": _not_in_tmp(_strings(action.get("write"))),
+                "writes": _not_in_tmp(
+                    _strings(action.get("write")), self._own()
+                ),
             },
         )
         if name == "run" and (problem := await self._cannot_run(action)):
@@ -750,6 +804,7 @@ class AgentRun:
                 working_area=self._area,
                 is_available=lambda ref: self._available(ref),
                 review=self._d.review,
+                own=self._own(),
             )
         except planning.PlanRejected as exc:
             return f"The plan was not accepted: {exc}. Send a corrected plan."
@@ -914,6 +969,12 @@ class AgentRun:
             )
         return "Hint: " + " ".join(lines)
 
+    def opening(self) -> str:
+        """All the model is first sent, as it is sent, for the user to read."""
+        return "\n\n".join(
+            f"=== {m.role} ===\n{m.content}" for m in self._messages
+        )
+
     def _first_message(self) -> str:
         """Asks for the plan, naming the skills there are: a helper that is
         not told makes one up."""
@@ -968,16 +1029,20 @@ class AgentRun:
             return f"Refused: {exc}"
         if skill not in self._loaded:
             return f"Load {skill} with use_skill before running its commands."
-        for before, part in zip(command, command[1:]):
+        for before, part in itertools.pairwise(command):
             # not an option's value, as in ["cut", "-d", "|"]
             if part in SHELL_SYNTAX and not before.startswith("-"):
                 return (
                     f"Not run: {part!r} is shell syntax, and the command is started "
                     'directly. Run one command at a time, or use ["bash", "-c", "..."].'
                 )
+        if problem := self._unapproved_file(skill, command):
+            return problem
         grantable = getattr(self._d.runtime, "grantable", lambda _p: True)
         asked = (*_strings(action.get("read")), *_strings(action.get("write")))
-        if never := [p for p in _not_in_tmp(asked) if not grantable(p)]:
+        if never := [
+            p for p in _not_in_tmp(asked, self._own()) if not grantable(p)
+        ]:
             return (
                 f"Not run: {', '.join(never[:3])} cannot be shown to a command (it "
                 "does not exist, or holds keys or settings). Read a skill's own "
@@ -988,6 +1053,91 @@ class AgentRun:
                 f"Not run: {command[0]!r} is not on this computer. Use another "
                 "program that is, or say that it cannot be done."
             )
+        return None
+
+    async def _suggest(self, action: dict[str, Any]) -> str:
+        """Look the public hub up, or leave a link to one skill it found, for the user to review."""
+        assert self._suggester is not None
+        ref = action.get("ref")
+        if isinstance(ref, str) and ref:
+            why = action.get("why")
+            return await asyncio.to_thread(
+                self._suggester.suggest,
+                ref,
+                why if isinstance(why, str) else "",
+            )
+        query = action.get("query")
+        return await asyncio.to_thread(
+            self._suggester.search, query if isinstance(query, str) else ""
+        )
+
+    async def _save(self, action: dict[str, Any]) -> str:
+        """The companion keeps a file in its own folder. Writing is the brain's own doing, not a command's,
+        so it needs no sandbox and no question, and nothing it saves is ever run without the user's say.
+        """
+        if self._home is None:
+            return "Unknown action 'save'."
+        path, text = action.get("path"), action.get("content")
+        why = await asyncio.to_thread(
+            self._home.write,
+            path if isinstance(path, str) else "",
+            text if isinstance(text, str) else None,  # type: ignore[arg-type]
+            append=action.get("append") is True,
+        )
+        if why:
+            return f"Not saved: {why}."
+        emit("idle.kept", {"path": str(path)})
+        return (
+            f"Saved {path}. It stays in /home/companion for the user to read."
+        )
+
+    def _own(self) -> tuple[str, ...]:
+        """Folders its commands are shown without being asked for: the companion's own, if it has one."""
+        return (SANDBOX_HOME,) if self._home is not None else ()
+
+    def _unapproved_file(self, skill: str, command: list[str]) -> str | None:
+        """For a task the companion started on its own: why a command that would run a file it wrote
+        may not, or None. Such a file is run only once the user approved that very file; the question goes
+        to the idle gate, which lists it for them to read and answer later."""
+        gate = idle_gate.current()
+        if gate is None:
+            return None
+        if runs_inline_code(command):
+            return (
+                "Not run: a program written on the command line (python3 -c, bash -c, node -e ...) is not "
+                "run when you are on your own. Save a program as a file in /home/companion if you want the "
+                "user to look at it; it can only be run once they approve it. Otherwise use a program or "
+                "a skill command that is already there."
+            )
+        for path in files_run(command):
+            if path.startswith("/tmp/task/") or self._home is None:
+                return (
+                    f"Not run: {path} is a file you wrote, and running one needs the user's approval. "
+                    "Keep it in /home/companion if you want them to look at it, and do something else now."
+                )
+            relative = path.removeprefix("/home/companion/")
+            digest = self._home.digest(relative)
+            if digest is None:
+                return f"Not run: there is no file {path}."
+            answer = cast(
+                Answer,
+                gate(
+                    Question(
+                        kind="access",
+                        skill=skill,
+                        title=describe(RUN_FILE, relative),
+                        lines=(describe(RUN_FILE, relative),),
+                        choices=(ALLOW_ONCE, ALWAYS_ALLOW, DENY),
+                        items=((RUN_FILE, relative),),
+                        version=digest,
+                    )
+                ),
+            )
+            if not answer.allowed:
+                return (
+                    f"Not run: {path} is a file you wrote, and the user has not approved running it. "
+                    "It is listed for them to read and decide later; do something else now."
+                )
         return None
 
     async def _missing(self, programs: list[str]) -> list[str]:
@@ -1008,8 +1158,8 @@ class AgentRun:
         access = Access(
             network=action.get("network") is True,
             local_network=action.get("local_network") is True,
-            read_paths=_not_in_tmp(_strings(action.get("read"))),
-            write_paths=_not_in_tmp(_strings(action.get("write"))),
+            read_paths=_not_in_tmp(_strings(action.get("read")), self._own()),
+            write_paths=_not_in_tmp(_strings(action.get("write")), self._own()),
         )
         folders: dict[str, Any] = {}
         try:
@@ -1018,6 +1168,11 @@ class AgentRun:
                 "scratch": self._folders.scratch,
                 "outputs": self._folders.outputs,
             }
+            if self._home is not None and not await asyncio.to_thread(
+                self._home.full
+            ):
+                await asyncio.to_thread(self._home.prepare)
+                folders["home"] = self._home.folder
         except OSError:
             pass  # without them the command still runs, with nothing kept
         result = await self._d.runtime.run(
@@ -1041,6 +1196,10 @@ class AgentRun:
             out.append(f"stderr:\n{_clip(result.stderr, MAX_OBSERVATION // 3)}")
         if folders and len(result.stdout.strip()) > MAX_OBSERVATION * 2 // 3:
             out.append(await self._keep_output(result))
+        if self._home is not None and "home" not in folders:
+            out.append(
+                "/home/companion is full or not available, so it was not shown to this command."
+            )
         if folders and await asyncio.to_thread(self._folders.empty_if_too_big):
             out.append("/tmp/task grew too large and was emptied.")
         if result.ok:

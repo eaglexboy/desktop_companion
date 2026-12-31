@@ -9,12 +9,12 @@ import { esc } from "./util.js";
 /**
  * One setting, as the server describes it.
  * @typedef {object} Field
- * @property {string[]} path
+ * @property {Array<string>} path
  * @property {string} key
  * @property {string} kind
  * @property {boolean} set
  * @property {unknown} default
- * @property {string[] | null} choices
+ * @property {Array<string> | null} choices
  * @property {boolean} nullable
  * @property {string} help
  * @property {string} apply  live, brain (read at brain startup) or status (read at Admin app startup)
@@ -31,11 +31,11 @@ import { esc } from "./util.js";
 
 /**
  * @typedef {object} Group
- * @property {string[]} path
+ * @property {Array<string>} path
  * @property {string} title
  * @property {boolean} locked
  * @property {string} locked_reason
- * @property {Field[]} fields
+ * @property {Array<Field>} fields
  */
 
 /**
@@ -43,12 +43,12 @@ import { esc } from "./util.js";
  * @property {string} path
  * @property {string} hash
  * @property {boolean} backup
- * @property {Group[]} groups
+ * @property {Array<Group>} groups
  */
 
 /**
  * @typedef {object} Applied
- * @property {string[]} path
+ * @property {Array<string>} path
  * @property {string} apply
  * @property {boolean} unset
  */
@@ -64,7 +64,7 @@ import { esc } from "./util.js";
 /**
  * What the server is asked to change in one setting.
  * @typedef {object} Change
- * @property {string[]} path
+ * @property {Array<string>} path
  * @property {unknown} [value]
  * @property {boolean} [unset]
  */
@@ -72,7 +72,7 @@ import { esc } from "./util.js";
 /**
  * @typedef {object} SaveResult
  * @property {View} describe
- * @property {Applied[]} applied
+ * @property {Array<Applied>} applied
  */
 
 /**
@@ -89,13 +89,13 @@ import { esc } from "./util.js";
  * One Settings page: the part of config.toml for its sections, with its own bar and result area.
  * Every page shares one set of edits, so a change on one page is saved with the others.
  * @typedef {object} Page
- * @property {string[]} sections
+ * @property {Array<string>} sections
  * @property {HTMLElement} root
  * @property {Element | null} path
  * @property {Record<string, HTMLElement>} r
  */
 
-/** @type {Page[]} */
+/** @type {Array<Page>} */
 const pages = [];
 
 const SKELETON = `
@@ -137,7 +137,7 @@ const canon = (value) =>
 /** @param {Field} f the value as an input shows it */
 function shown(f) {
   if (f.kind === "list")
-    return /** @type {unknown[]} */ (f.value ?? []).join(", ");
+    return /** @type {Array<unknown>} */ (f.value ?? []).join(", ");
   if (f.kind === "json") return JSON.stringify(f.value ?? {});
   return f.value === null || f.value === undefined ? "" : String(f.value);
 }
@@ -279,10 +279,10 @@ function render() {
 
 /**
  * The fields a change was made to, as the server wants them.
- * @returns {Change[]}
+ * @returns {Array<Change>}
  */
 function changes() {
-  /** @type {Change[]} */
+  /** @type {Array<Change>} */
   const out = [];
   for (const g of view?.groups ?? [])
     for (const f of g.fields) {
@@ -379,12 +379,12 @@ async function load() {
   }
 }
 
-/** @param {Applied[]} applied */
+/** @param {Array<Applied>} applied */
 function showResult(applied) {
   const restart = applied.filter((a) => a.apply === "brain");
   const status = applied.filter((a) => a.apply === "status");
   const live = applied.filter((a) => a.apply === "live");
-  const names = (/** @type {Applied[]} */ list) =>
+  const names = (/** @type {Array<Applied>} */ list) =>
     list.map((a) => a.path.join(".")).join(", ");
   const parts = [
     `Saved ${applied.length} change${applied.length === 1 ? "" : "s"}.`,

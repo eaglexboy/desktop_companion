@@ -383,7 +383,8 @@ class TTSPool:
                     text, out_wav_path, voice_id=voice_id, params=entry_params
                 )
                 return entry.name
-            except Exception as exc:
+            # any failure is kept and the next engine tried
+            except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 entry.cooldown_until = time.monotonic() + self._cooldown_s
                 # An httpx timeout stringifies to "", so always include the type.
@@ -411,7 +412,8 @@ class TTSPool:
                     **local_kwargs,
                 )
                 return "local"
-            except Exception as exc:
+            # any failure is kept and the next engine tried
+            except Exception as exc:  # noqa: BLE001
                 last_error = exc
 
         raise RuntimeError(

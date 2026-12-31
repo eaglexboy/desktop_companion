@@ -29,11 +29,13 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import logging
+import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
 from ctypes import wintypes
 from dataclasses import dataclass
+from typing import Any
 
 from brain.presence.placement import Rect, ScreenInfo, WindowState
 from brain.presence.state_machine import (
@@ -210,7 +212,7 @@ class _Monitor:
     scale: float
 
 
-def _configure_prototypes(dlls: "_Dlls") -> None:
+def _configure_prototypes(dlls: _Dlls) -> None:
     HWND, HANDLE, HMONITOR = wintypes.HWND, wintypes.HANDLE, wintypes.HMONITOR
     DWORD, UINT, BOOL = wintypes.DWORD, wintypes.UINT, wintypes.BOOL
     LPARAM, WPARAM = wintypes.LPARAM, wintypes.WPARAM
@@ -331,13 +333,28 @@ def _configure_prototypes(dlls: "_Dlls") -> None:
     w.WTSUnRegisterSessionNotification.argtypes = [HWND]
 
 
+def _last_error() -> int:
+    """GetLastError of the calling thread (0 anywhere but Windows, where there is none)."""
+    return ctypes.get_last_error() if sys.platform == "win32" else 0
+
+
 class _Dlls:
     """Loaded once, the first time a WindowsDesktopSource is constructed --
     never at module import time, so importing this module stays harmless on
     Linux (mypy/tests importing it for the pure functions above, or a stray
     `import brain.presence.sources.windows` from neutral code)."""
 
+    # Declared here because type checkers on other platforms skip the guarded code below.
+    user32: Any
+    dwmapi: Any
+    shcore: Any
+    kernel32: Any
+    wtsapi32: Any
+
     def __init__(self) -> None:
+        if sys.platform != "win32":
+            # Also what lets type checkers know that WinDLL exists below.
+            raise OSError("the Windows DLLs can only be loaded on Windows")
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
         self.shcore = ctypes.WinDLL("shcore", use_last_error=True)
@@ -439,7 +456,7 @@ class WindowsDesktopSource:
             logger.warning(
                 "WTSRegisterSessionNotification failed (GetLastError=%s); "
                 "lock/unlock will never be detected on this session",
-                ctypes.get_last_error(),
+                _last_error(),
             )
 
         event_proc = _WINEVENTPROC(self._on_win_event)

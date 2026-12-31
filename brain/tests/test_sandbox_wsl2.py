@@ -142,8 +142,8 @@ def test_check_remote_grant_accepts_a_plain_linux_path(good):
 
 def test_build_wsl_argv_shapes_a_bwrap_command_from_linux_grants():
     policy = SandboxPolicy(
-        read_paths=("/home/user/data",),
-        write_paths=("/tmp/out",),
+        read_paths=("/home/user/data",),  # pyright: ignore[reportArgumentType] -- a Linux path as text: a Path would turn it into a Windows one there
+        write_paths=("/tmp/out",),  # pyright: ignore[reportArgumentType] -- a Linux path as text: a Path would turn it into a Windows one there
         allow_network=True,
     )
     argv = _build_wsl_argv(
@@ -171,7 +171,7 @@ def test_build_wsl_argv_shapes_a_bwrap_command_from_linux_grants():
 
 
 def test_build_wsl_argv_refuses_a_windows_shaped_grant():
-    policy = SandboxPolicy(read_paths=(r"C:\Users\x",))
+    policy = SandboxPolicy(read_paths=(r"C:\Users\x",))  # pyright: ignore[reportArgumentType] -- a Linux path as text: a Path would turn it into a Windows one there
     with pytest.raises(SandboxPolicyError):
         _build_wsl_argv(["true"], policy, skill_dir=None)
 
@@ -237,7 +237,7 @@ def test_decode_wsl_bytes_detects_real_utf16le_text():
 
 
 def test_decode_wsl_bytes_leaves_plain_utf8_text_alone():
-    utf8_text = "bwrap is not installed in this WSL2 distribution".encode()
+    utf8_text = b"bwrap is not installed in this WSL2 distribution"
     assert (
         _decode_wsl_bytes(utf8_text)
         == "bwrap is not installed in this WSL2 distribution"
