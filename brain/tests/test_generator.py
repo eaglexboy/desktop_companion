@@ -2014,7 +2014,7 @@ def test_a_relaxed_body_gestures_with_the_elbow_bending_forward_and_both_arms_al
     folder.mkdir(parents=True)
     _limbed_model_glb(folder / "limbed.glb")
 
-    result, out_path, build_json = _compile(
+    result, out_path, _build_json = _compile(
         _minimal_spec(base_template="custom:limbed", has_face=False),
         tmp_path,
         "mirror",
@@ -2067,7 +2067,7 @@ def test_a_pose_sidecar_turns_a_hand_about_its_own_length_in_the_rest_pose(
     folder.mkdir(parents=True)
     _limbed_model_glb(folder / "limbed.glb", hands=True)
 
-    result, plain_path, plain_build = _compile(
+    result, plain_path, _plain_build = _compile(
         _minimal_spec(base_template="custom:limbed", has_face=False),
         tmp_path,
         "plain",

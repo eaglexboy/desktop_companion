@@ -17,7 +17,7 @@ function safeUrl(url) {
  * @param {string} source
  */
 export function inline(source) {
-  /** @type {string[]} */
+  /** @type {Array<string>} */
   const held = [];
   /** @param {string} html */
   const hold = (html) => `\u0000${held.push(html) - 1}\u0000`;
@@ -54,7 +54,7 @@ export function inline(source) {
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => held[Number(i)] ?? "");
 }
 
-/** @param {string} line @returns {string[]} the cells of a table row */
+/** @param {string} line @returns {Array<string>} the cells of a table row */
 const cells = (line) =>
   line
     .trim()
@@ -71,7 +71,7 @@ const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
  */
 export function renderMarkdown(text) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  /** @type {string[]} */
+  /** @type {Array<string>} */
   const out = [];
   let i = 0;
   while (i < lines.length) {
@@ -79,7 +79,7 @@ export function renderMarkdown(text) {
     const fence = line.match(/^\s*(```+|~~~+)\s*([\w+-]*)/);
     if (fence) {
       const mark = fence[1] ?? "```";
-      /** @type {string[]} */
+      /** @type {Array<string>} */
       const code = [];
       i++;
       while (i < lines.length && !(lines[i] ?? "").trim().startsWith(mark))
@@ -107,7 +107,7 @@ export function renderMarkdown(text) {
       continue;
     }
     if (/^\s*>/.test(line)) {
-      /** @type {string[]} */
+      /** @type {Array<string>} */
       const quoted = [];
       while (i < lines.length && /^\s*>/.test(lines[i] ?? ""))
         quoted.push((lines[i++] ?? "").replace(/^\s*>\s?/, ""));
@@ -122,7 +122,7 @@ export function renderMarkdown(text) {
     ) {
       const header = cells(line);
       i += 2;
-      /** @type {string[][]} */
+      /** @type {Array<Array<string>>} */
       const rows = [];
       while (
         i < lines.length &&
@@ -140,9 +140,9 @@ export function renderMarkdown(text) {
       continue;
     }
     if (LIST.test(line)) {
-      /** @type {string[]} */
+      /** @type {Array<string>} */
       const html = [];
-      /** @type {{ tag: string, indent: number }[]} */
+      /** @type {Array<{ tag: string, indent: number }>} */
       const stack = [];
       while (i < lines.length) {
         const m = (lines[i] ?? "").match(LIST);
@@ -175,7 +175,7 @@ export function renderMarkdown(text) {
       out.push(html.join(""));
       continue;
     }
-    /** @type {string[]} */
+    /** @type {Array<string>} */
     const para = [];
     while (
       i < lines.length &&

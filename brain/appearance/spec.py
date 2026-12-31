@@ -22,7 +22,7 @@ import json
 import random
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -333,7 +333,7 @@ def example_look_spec() -> LookSpec:
 
 
 def _random_hex_color(rng: random.Random) -> str:
-    return "#{:06X}".format(rng.randrange(0x1000000))
+    return f"#{rng.randrange(0x1000000):06X}"
 
 
 def random_look_spec(
@@ -385,7 +385,7 @@ def random_look_spec(
         ),
         wardrobe=WardrobeSpec(
             outfit=rng.choice(outfit_options),
-            footwear=rng.choice(footwear_options),
+            footwear=cast(Footwear, rng.choice(footwear_options)),
         ),
         accessories=AccessoriesSpec.model_validate(accessories),
     )

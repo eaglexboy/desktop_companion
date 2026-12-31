@@ -170,7 +170,7 @@ function clipRole(clip) {
   return says.length ? says.join(" · ") : null;
 }
 
-/** @param {ClipRow[]} clips */
+/** @param {Array<ClipRow>} clips */
 function setClips(clips) {
   page.update((s) => {
     s.clips = clips;

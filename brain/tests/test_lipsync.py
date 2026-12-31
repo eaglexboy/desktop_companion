@@ -14,13 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from brain.voice.rhubarb_locate import find_rhubarb
 from brain.voice.lipsync import (
     LipSyncError,
     RhubarbLipSync,
     VisemeFrame,
     extract_visemes_if_needed,
 )
+from brain.voice.rhubarb_locate import find_rhubarb
 
 HAS_RHUBARB = find_rhubarb("rhubarb") is not None
 HAS_PIPER = shutil.which("piper") is not None

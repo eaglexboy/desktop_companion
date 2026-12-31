@@ -276,7 +276,6 @@ def test_the_model_is_shown_what_earlier_replies_did_not_only_what_they_said(
 
 
 def test_skills_can_be_looked_at_and_imported_through_the_api(client, tmp_path):
-    import shutil
 
     from brain.skills.import_session import SkillImporter
     from brain.tests.test_agentskills import make_skill
@@ -332,7 +331,6 @@ def test_skills_can_be_looked_at_and_imported_through_the_api(client, tmp_path):
 def test_an_update_through_the_api_keeps_a_skill_on_unless_it_now_asks_for_more(
     client, tmp_path
 ):
-    import shutil
 
     from brain.main import app
     from brain.skills.import_session import SkillImporter

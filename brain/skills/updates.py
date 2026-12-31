@@ -204,7 +204,7 @@ def check(
         ref = hub_ref(s.origin)
         if ref is not None:
             try:
-                latest = hub.latest_version(ref[1])
+                latest = hub.latest_version(ref[1], ref[0])
             except hub_clawhub.HubError as exc:
                 rows.append(_row(s, "error", str(exc)))
                 continue

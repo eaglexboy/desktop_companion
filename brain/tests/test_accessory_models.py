@@ -4,6 +4,7 @@ accessory sidecars, and the catalog the designer sees (brain/appearance/models.p
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 
@@ -1335,7 +1336,7 @@ def test_a_ping_pong_clip_ends_where_it_began_and_is_still_at_the_turn():
         and abs(out.hips[len(out) // 2][2] - 0.4) < 1e-9
     )
     # eased: it moves least at the start and at the turn, so it does not bounce off the turn
-    steps = [abs(b - a) for a, b in zip(angle, angle[1:])]
+    steps = [abs(b - a) for a, b in itertools.pairwise(angle)]
     middle = len(out) // 2
     assert steps[0] < max(steps) / 5 and steps[middle - 1] < max(steps) / 5
     # the same path both ways
@@ -1380,7 +1381,7 @@ def test_a_body_that_lies_down_turns_on_the_floor_instead_of_over_its_head():
     # and it is a turn, not a jump: no step is large
     steps = [
         2 * math.degrees(math.acos(min(1, abs(q_dot(turn(a), turn(b))))))
-        for a, b in zip(ts, ts[1:])
+        for a, b in itertools.pairwise(ts)
     ]
     assert max(steps) < 12
 

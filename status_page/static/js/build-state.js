@@ -26,7 +26,7 @@ import { createStore } from "./store.js";
  * @property {string} start  the chosen "Start from" value, "" until one is chosen
  * @property {Spec | null} spec  what the form says
  * @property {Spec | null} base  what was loaded; null for a new look on a body, which can always be applied
- * @property {ClipRow[]} clips  the animations of the shown body
+ * @property {Array<ClipRow>} clips  the animations of the shown body
  * @property {PreviewRun | null} preview
  * @property {boolean} applying
  * @property {boolean} unreachable  the brain could not be asked what each body can use

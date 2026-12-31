@@ -104,8 +104,8 @@ async def test_local(*, base_url: str, model: str, api_key: str = "") -> dict:
         # reply to a one-word throwaway prompt doesn't mean the connection,
         # or an api_key it needed, was bad.
     except (
-        Exception
-    ) as exc:  # noqa: BLE001 -- any failure here is reported, never raised
+        Exception  # noqa: BLE001 -- any failure here is reported, never raised
+    ) as exc:
         return {"ok": False, "error": _summarize(exc)}
     finally:
         await client.aclose()
@@ -131,8 +131,8 @@ async def test_cloud(
     try:
         client = build_cloud_client(candidate)
     except (
-        Exception
-    ) as exc:  # noqa: BLE001 -- e.g. an optional SDK not installed
+        Exception  # noqa: BLE001 -- e.g. an optional SDK not installed
+    ) as exc:
         return {"ok": False, "error": _summarize(exc)}
     try:
         await client.chat(_TEST_MESSAGES, max_tokens=_TEST_MAX_TOKENS)

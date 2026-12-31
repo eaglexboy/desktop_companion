@@ -380,9 +380,8 @@ class SkillCatalog:
             raw = await chat(_PICK.format(request=request, lines=lines), 40)
             match = re.search(r"\{.*\}", raw, re.DOTALL)
             choice = json.loads(match.group(0)).get("skill") if match else None
-        except (
-            Exception
-        ):  # noqa: BLE001 -- a flaky routing model is not a reason to fail
+        # a flaky routing model is not a reason to fail
+        except Exception:  # noqa: BLE001
             return None
         return (
             choice

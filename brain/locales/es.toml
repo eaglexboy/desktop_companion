@@ -131,6 +131,7 @@ accents = "ñ¿¡áéíóú"
 "ask.may.use_folder" = "Usar los archivos de la carpeta {path} para ejecutar el comando (no puede cambiarlos)"
 "ask.may.use_program" = "Usar el programa {path} para ejecutar el comando (no puede cambiarlo)"
 "ask.may.read_folder" = "Leer todo lo que hay en la carpeta {path}"
+"ask.may.run_file" = "Ejecutar el archivo que escribió: {path}"
 "ask.may.read_file" = "Leer el archivo {path}"
 "ask.may.change_folder" = "Leer y cambiar todo lo que hay en la carpeta {path}"
 "ask.may.change_file" = "Leer y cambiar el archivo {path}"
@@ -147,6 +148,11 @@ accents = "ñ¿¡áéíóú"
 "ask.reason.writes_outside" = "escribe fuera de la carpeta de la tarea"
 "ask.reason.acts" = "escribe, ejecuta comandos o usa la red"
 "ask.reason.most_turns" = "el plan gasta casi todos los turnos que tiene"
+"ask.idle.title" = "¿Dejar que se use {skill} cuando esté por mi cuenta?"
+"ask.idle.only" = "Solo mientras trabajo por mi cuenta, cuando no estás hablando conmigo. Todo lo demás lo sigo preguntando."
+"idle.address" = ""
+"idle.address.name" = ", {name}"
+"idle.ask.say" = "Disculpa{address}. ¿Puedes aprobar la habilidad {skill} como parte de mi lista de habilidades en reposo?"
 "ask.reason.reviewer" = "la revisión pidió más cuidado"
 "ask.memory.title" = "{skill} necesita más memoria"
 "ask.memory.using" = "Está usando {used} y está en pausa."
@@ -295,6 +301,15 @@ self_masculine = "¡Buen{part_suffix}! Listo para cuando quieras."
 [gendered_lines."greet.reveal"]
 user_feminine = "¡Bienvenida de vuelta! Mientras no estabas, decidí probar un nuevo look. ¿Qué te parece?"
 user_masculine = "¡Bienvenido de vuelta! Mientras no estabas, decidí probar un nuevo look. ¿Qué te parece?"
+
+[gendered_lines."idle.address"]
+user_feminine = ", señora"
+user_masculine = ", señor"
+
+# El nombre del usuario, como una nota sobre él puede decirlo ({name} es donde va el nombre).
+[user_name]
+statements = ['se\s+llama\s+{name}', 'mi\s+nombre\s+es\s+{name}']
+not_names = ["señor", "señora", "usuario", "nombre", "desconocido"]
 
 # The user saying their gender, in their own words, as a clause of its own.
 [user_gender]

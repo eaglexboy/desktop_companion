@@ -95,7 +95,8 @@ async def test_run_delivers_an_update_on_real_foreground_change():
         await asyncio.sleep(1.0)
         assert len(updates) >= 1  # the initial poll at thread start
 
-        proc = subprocess.Popen(["notepad.exe"])
+        # a test helper process, started once
+        proc = subprocess.Popen(["notepad.exe"])  # noqa: ASYNC220
         try:
             await asyncio.sleep(1.5)  # foreground change + 100ms debounce
             assert len(updates) >= 2

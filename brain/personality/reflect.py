@@ -140,7 +140,8 @@ async def run_reflection(
                 [{"role": "user", "content": prompt}], max_tokens=512
             )
         verdict = json.loads(raw.strip())
-    except Exception as exc:
+    # a failed reflection is skipped, never raised
+    except Exception as exc:  # noqa: BLE001
         logger.warning("reflection call failed: %s", exc)
         return _NO_OP_RESULT
 

@@ -24,7 +24,7 @@ def state(monkeypatch):
         file_offer=None,
         language=SimpleNamespace(autonomous=lambda: "en"),
         capacity=SimpleNamespace(dialogue_active=lambda: False),
-        approvals=SimpleNamespace(pending=lambda: []),
+        approvals=SimpleNamespace(pending=list),
     )
 
 

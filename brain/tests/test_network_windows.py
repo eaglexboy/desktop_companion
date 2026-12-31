@@ -74,6 +74,9 @@ _CHILD = textwrap.dedent("""
 @pytestmark_win
 @pytest.mark.asyncio
 async def test_broker_hands_an_approved_connection_to_the_run(tmp_path):
+    if sys.platform != "win32":
+        # The marker skips it; this also tells type checkers the rest is Windows-only.
+        pytest.skip("needs real Win32 APIs")
     from brain.skills.network_windows import WindowsNetworkBroker
 
     recorded: list[tuple[str, dict]] = []
@@ -100,7 +103,7 @@ async def test_broker_hands_an_approved_connection_to_the_run(tmp_path):
     }
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.lpAttributeList = {"handle_list": [pipe_in, pipe_out]}
-    proc = subprocess.Popen(
+    proc = subprocess.Popen(  # noqa: ASYNC220 -- a test helper process, started once
         [_BASE_PYTHON, "-I", str(child_script)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -169,6 +172,9 @@ async def test_closing_the_broker_before_the_run_has_exited_does_not_hang(
     (found live building this module; see the ADR's S3e entry). This never
     tells the child to stop, so if the fix regresses, this test hangs rather
     than failing cleanly -- that is the point of it."""
+    if sys.platform != "win32":
+        # The marker skips it; this also tells type checkers the rest is Windows-only.
+        pytest.skip("needs real Win32 APIs")
     from brain.skills.network_windows import (
         JOIN_TIMEOUT_S,
         WindowsNetworkBroker,
@@ -197,7 +203,7 @@ async def test_closing_the_broker_before_the_run_has_exited_does_not_hang(
     }
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.lpAttributeList = {"handle_list": [pipe_in, pipe_out]}
-    proc = subprocess.Popen(
+    proc = subprocess.Popen(  # noqa: ASYNC220 -- a test helper process, started once
         [_BASE_PYTHON, "-I", str(child_script)],
         env=env,
         startupinfo=startupinfo,
@@ -208,7 +214,9 @@ async def test_closing_the_broker_before_the_run_has_exited_does_not_hang(
 
     async def enter_and_leave() -> None:
         async with broker:
-            await broker.attach(proc._handle)
+            await broker.attach(
+                proc._handle # pyright: ignore[reportAttributeAccessIssue] -- Windows-only attribute
+            )
             await asyncio.sleep(0.2)  # let the broker thread block on its read
         # Reaching here is the assertion: __aexit__ returned on its own,
         # without the child's help -- wait_for below turns a regression into
@@ -225,6 +233,9 @@ async def test_closing_the_broker_before_the_run_has_exited_does_not_hang(
 
 @pytestmark_win
 def test_broker_refuses_a_local_destination_without_the_grant():
+    if sys.platform != "win32":
+        # The marker skips it; this also tells type checkers the rest is Windows-only.
+        pytest.skip("needs real Win32 APIs")
     from brain.skills.network_windows import WindowsNetworkBroker
 
     recorded: list[tuple[str, dict]] = []

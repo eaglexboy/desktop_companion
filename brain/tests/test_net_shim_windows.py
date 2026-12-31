@@ -103,6 +103,9 @@ _SKILL_SCRIPT = textwrap.dedent("""
 async def test_unmodified_urllib_code_works_transparently_through_the_broker(
     tmp_path,
 ):
+    if sys.platform != "win32":
+        # The marker above skips it; this is also what tells type checkers the rest is Windows-only.
+        pytest.skip("needs real Win32 APIs")
     import asyncio
     import ctypes
 
@@ -138,7 +141,7 @@ async def test_unmodified_urllib_code_works_transparently_through_the_broker(
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.lpAttributeList = {"handle_list": [pipe_in, pipe_out]}
     base_python = getattr(sys, "_base_executable", sys.executable)
-    proc = subprocess.Popen(
+    proc = subprocess.Popen(  # noqa: ASYNC220 -- a test helper process, started once
         [base_python, script, f"http://{host}:{port}/"],
         stdout=subprocess.PIPE,
         env=env,

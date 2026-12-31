@@ -15,11 +15,28 @@ const GAP_X = 52;
 const GAP_Y = 14;
 
 /**
- * @typedef {{ task_id: string, status: string, goal: string, depends_on: string[], track: string,
- *   elapsed_s: number | null, error: string }} PlanTask
- * @typedef {{ plan_id: string, status: string, goal_description: string, completed_tasks: number,
- *   total_tasks: number, percent: number, planner_task: string | null, oversight: { level?: string },
- *   tasks: PlanTask[] }} Plan
+ * @typedef {{
+ *   task_id: string,
+ *   status: string,
+ *   goal: string,
+ *   depends_on: Array<string>,
+ *   track: string,
+ *   elapsed_s: number | null,
+ *   error: string,
+ * }} PlanTask
+ * @typedef {{
+ *   plan_id: string,
+ *   status: string,
+ *   goal_description: string,
+ *   completed_tasks: number,
+ *   total_tasks: number,
+ *   percent: number,
+ *   planner_task: string | null,
+ *   oversight: {
+ *     level?: string,
+ *   },
+ *   tasks: Array<PlanTask>,
+ * }} Plan
  */
 
 /** @type {ReturnType<typeof setInterval> | null} */
@@ -27,7 +44,7 @@ let timer = null;
 
 /**
  * Where each task sits: a column by how many tasks must finish before it, a row within the column.
- * @param {PlanTask[]} tasks
+ * @param {Array<PlanTask>} tasks
  * @returns {Map<string, { col: number, row: number }>}
  */
 export function layout(tasks) {
@@ -50,7 +67,7 @@ export function layout(tasks) {
   };
   /** @type {Map<string, { col: number, row: number }>} */
   const spots = new Map();
-  /** @type {number[]} */
+  /** @type {Array<number>} */
   const used = [];
   for (const t of tasks) {
     const col = columnOf(t.task_id, new Set());
@@ -60,7 +77,7 @@ export function layout(tasks) {
   return spots;
 }
 
-/** @param {PlanTask[]} tasks */
+/** @param {Array<PlanTask>} tasks */
 function graph(tasks) {
   const spots = layout(tasks);
   const cols = Math.max(0, ...[...spots.values()].map((s) => s.col)) + 1;
@@ -118,7 +135,7 @@ function card(p) {
 async function load() {
   const box = el("plansList");
   try {
-    const data = /** @type {{ plans: Plan[] }} */ (await getJson(BASE));
+    const data = /** @type {{ plans: Array<Plan> }} */ (await getJson(BASE));
     const shown = data.plans.slice(0, 5);
     box.hidden = !shown.length;
     box.innerHTML = shown.map(card).join("");

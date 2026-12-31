@@ -63,6 +63,9 @@ VETTED_TARGET = "always_allow"
 # (brain/skills/step_programs.py). It is about the program, whichever skill uses it, so it is stored
 # under no skill's name and no skill's files.
 STEP_PROGRAM = "step_program"
+# A file the companion wrote in its own folder, to be run: target is its path there, and the files it
+# was approved for are its hash (brain/idle/home.py). Only ever asked about an idle run.
+RUN_FILE = "run_file"
 ANY_SKILL = "*"
 INTERNET = "internet"
 LOCAL = "local"
@@ -318,6 +321,8 @@ def describe(tool: str, target: str, language: str = "en") -> str:
         return say("vetted")
     if tool == STEP_PROGRAM:
         return say("step_program", program=target)
+    if tool == RUN_FILE:
+        return say("run_file", path=target)
     if tool == PROGRAM:
         kind = "use_folder" if os.path.isdir(target) else "use_program"
         return say(kind, path=target)

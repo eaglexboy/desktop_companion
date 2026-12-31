@@ -10,8 +10,14 @@ import { esc } from "./util.js";
 const BASE = "/api/skill-settings";
 
 /**
- * @typedef {{ name: string, secret: boolean, required: boolean, origin: string, set: boolean,
- *   value: string }} Row
+ * @typedef {{
+ *   name: string,
+ *   secret: boolean,
+ *   required: boolean,
+ *   origin: string,
+ *   set: boolean,
+ *   value: string,
+ * }} Row
  */
 
 /** @type {string} */
@@ -48,7 +54,7 @@ function rowHtml(r) {
       <button type="button" data-clear="${id}" ${r.set ? "" : "disabled"}>Clear</button></td></tr>`;
 }
 
-/** @param {{ needs: Row[] }} data */
+/** @param {{ needs: Array<Row> }} data */
 function render(data) {
   el("skillSettingsBody").innerHTML = data.needs.length
     ? `<table class="t"><tr><th>variable</th><th>state</th><th>value</th><th></th></tr>${data.needs.map(rowHtml).join("")}</table>`

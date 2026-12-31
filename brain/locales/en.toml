@@ -112,6 +112,7 @@ stopwords = [
 "ask.may.use_folder" = "Use the files in the folder {path} to run the command (it cannot change it)"
 "ask.may.use_program" = "Use the program {path} to run the command (it cannot change it)"
 "ask.may.read_folder" = "Read everything in the folder {path}"
+"ask.may.run_file" = "Run the file it wrote: {path}"
 "ask.may.read_file" = "Read the file {path}"
 "ask.may.change_folder" = "Read and change everything in the folder {path}"
 "ask.may.change_file" = "Read and change the file {path}"
@@ -128,6 +129,11 @@ stopwords = [
 "ask.reason.writes_outside" = "writes outside the task's own folder"
 "ask.reason.acts" = "it writes, runs commands or uses the network"
 "ask.reason.most_turns" = "the plan uses most of the turns it was given"
+"ask.idle.title" = "Let {skill} be used when I'm on my own?"
+"ask.idle.only" = "Only while I work on my own, when you are not talking to me. Anything else I still ask about."
+"idle.address" = ""
+"idle.address.name" = ", {name}"
+"idle.ask.say" = "Excuse me{address}. Can you approve the {skill} skill as part of my idle skills list?"
 "ask.reason.reviewer" = "the reviewer asked for more care"
 "ask.memory.title" = "{skill} needs more memory"
 "ask.memory.using" = "It is using {used} and is paused."
@@ -385,6 +391,22 @@ promises = [
     '\b(?:switching|swapping|changing|shifting|becoming|transforming|morphing)\b',
     '''\b(?:i'll|i will|i'm going to|let me|here goes|going to)\s+(?:\w+\s+)?(?:switch|swap|change|shift|become|transform|morph|turn into)\b''',
 ]
+
+[gendered_lines."idle.address"]
+user_feminine = ", ma'am"
+user_masculine = ", sir"
+
+# The user's name, as a note about them may state it. Each statement is a regular expression with one
+# {name} where the name goes; a name must be capitalised, and `not_names` lists words that are not names.
+[user_name]
+statements = [
+  '''\b(?:user|owner)(?:'s|’s)?\s+(?:preferred\s+|first\s+)?name\s+is\s+{name}''',
+  '''\b(?:their|his|her)\s+(?:preferred\s+|first\s+)?name\s+is\s+{name}''',
+  '''\b(?:my|the\s+user's)\s+name\s+is\s+{name}''',
+  '''\bcalls?\s+(?:the\s+user|them|him|her|me)\s+(?:by\s+the\s+name\s+|by\s+|as\s+)?{name}''',
+  '''\b(?:the\s+user|they|he|she)\s+(?:is\s+called|goes\s+by|is\s+named)\s+{name}''',
+]
+not_names = ["sir", "madam", "ma'am", "maam", "user", "the", "a", "an", "he", "she", "they", "them", "him", "her", "it", "unknown", "not", "none", "name"]
 
 # The user saying their gender, in their own words, as a clause of its own:
 # [leads] statement [tails]. Only a plain statement counts, never a question or

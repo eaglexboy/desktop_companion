@@ -322,8 +322,8 @@ class IsolatedNetwork:
                 complete = complete or event == "watch.summary"
                 self._record(f"net.{event}", fields)
         except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- unrecorded traffic must not go on
+            Exception  # noqa: BLE001 -- unrecorded traffic must not go on
+        ) as exc:
             self._failed(f"its network activity could not be recorded ({exc})")
             return
         if not complete and not self._closing:

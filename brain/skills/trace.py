@@ -542,8 +542,8 @@ class Tracer:
             for line in lines:
                 self._interpreter.line(line.decode(errors="replace"))
         except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- unrecorded activity must not go on
+            Exception  # noqa: BLE001 -- unrecorded activity must not go on
+        ) as exc:
             self._broke(exc)
         return True
 

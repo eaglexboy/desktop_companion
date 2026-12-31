@@ -29,6 +29,7 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import sys
 import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -53,15 +54,18 @@ class _SecurityAttributes(ctypes.Structure):
     ]
 
 
-_k32: ctypes.WinDLL | None = None  # loaded lazily: this module must still
+_k32: Any = None  # loaded lazily: this module must still
 # import cleanly on Linux, where `brain/skills/runtime.py` (Linux and
 # Windows alike) can name it in a platform check without ever calling into it.
 
 
-def _kernel32() -> ctypes.WinDLL:
+def _kernel32() -> Any:
     global _k32
     if _k32 is not None:
         return _k32
+    if sys.platform != "win32":
+        # Also what lets type checkers know that WinDLL exists below.
+        raise FilesError("the Windows file helpers only work on Windows")
     dll = ctypes.WinDLL("kernel32", use_last_error=True)
     dll.CreatePipe.argtypes = [
         ctypes.POINTER(wt.HANDLE), ctypes.POINTER(wt.HANDLE),
@@ -88,11 +92,14 @@ def _kernel32() -> ctypes.WinDLL:
     return dll
 
 
+def _last_error() -> int:
+    """GetLastError of the calling thread (0 anywhere but Windows, where there is none)."""
+    return ctypes.get_last_error() if sys.platform == "win32" else 0
+
+
 def _check(ok: object, what: str) -> None:
     if not ok:
-        raise FilesError(
-            f"{what} failed, GetLastError={ctypes.get_last_error()}"
-        )
+        raise FilesError(f"{what} failed, GetLastError={_last_error()}")
 
 
 def _inheritable_pipe() -> tuple[int, int]:
@@ -110,6 +117,8 @@ def _inheritable_pipe() -> tuple[int, int]:
         ),
         "CreatePipe",
     )
+    if read.value is None or write.value is None:
+        raise FilesError("CreatePipe gave no handle")
     return read.value, write.value
 
 

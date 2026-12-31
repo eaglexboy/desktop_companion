@@ -560,6 +560,13 @@
             <div class="empty">Loading…</div>
           </div>
           <p class="muted" id="tasksNote" role="status"></p>
+          <dialog id="taskDetail" class="skill-detail" aria-labelledby="taskDetailTitle">
+            <div class="row-actions">
+              <h2 id="taskDetailTitle"></h2><span class="sp"></span>
+              <button type="button" id="taskDetailClose">Close</button>
+            </div>
+            <div id="taskDetailBody"></div>
+          </dialog>
         </section>
         <section class="wide">
           <h2>Saved permissions <span class="sp"></span><button type="button" id="permissionsForgetAll" hidden>Revoke
@@ -583,16 +590,44 @@
             allowed or approve here for <b>idle use</b>. Anything else it needed was refused, because nobody could be
             asked, and is listed below. Approving a line lets that skill have that access when the companion is on its
             own, and only then; it does not change what you are asked in your own requests. Approval lapses if the
-            skill's files change. It never speaks about this.</p>
+            skill's files change. It never speaks about what it does; the only thing it may say is a question asking you
+            to
+            approve one of the skills listed here (<code>ask_user</code> in <code>[idle]</code>).</p>
           <p class="muted" id="idleBudget"></p>
           <div id="idleWishes">
             <div class="empty">Loading…</div>
           </div>
+          <h3>Skills it would like to have</h3>
+          <p class="reasoning-note">When it wanted to do something no installed skill could, it looked on the public
+            skill hub and left a link. Nothing was downloaded: read the skill's page, and if you want it, import it
+            under Skills for the next run (<code>suggest_skills</code> in <code>[idle]</code>).</p>
+          <div id="idleSuggestions"></div>
+          <h3>What it did and thought</h3>
+          <p class="reasoning-note">Each time it ran on its own: choose <b>View</b> to open what it thought, request by
+            request, the steps it took and the files it wrote. It shows what the model has finished thinking; the next
+            piece appears as
+            each request ends. Needs <code>think = true</code> in <code>[idle]</code> to show the thinking.</p>
+          <div id="idleRuns"></div>
+          <h3>What it kept</h3>
+          <p class="reasoning-note">Files it made and kept in its own folder (<code id="idleHomeFolder"></code>).
+            It can write them but not run them: when it wants to run one, that is listed above for you to read
+            and approve.</p>
+          <div id="idleHome">
+            <div class="empty">Nothing yet.</div>
+          </div>
+          <pre id="idleFile" class="muted" hidden></pre>
           <details>
             <summary>Its private log</summary>
             <div id="idleThoughts" class="muted"></div>
           </details>
           <p class="muted" id="idleNote" role="status"></p>
+          <dialog id="idleRunDialog" class="skill-detail" aria-labelledby="idleRunTitle">
+            <div class="row-actions">
+              <h2 id="idleRunTitle"></h2><span class="sp"></span>
+              <button type="button" id="idleRunClose">Close</button>
+            </div>
+            <div id="idleRun"></div>
+          </dialog>
         </section>
         <section class="wide">
           <h2>Import skills</h2>

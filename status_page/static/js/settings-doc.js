@@ -9,9 +9,9 @@
 
 /**
  * @typedef {object} Placement
- * @property {number[]} [offset]  metres, in the socket's frame
+ * @property {Array<number>} [offset]  metres, in the socket's frame
  * @property {number} [scale]
- * @property {number[]} [rotation]  degrees
+ * @property {Array<number>} [rotation]  degrees
  */
 
 /**
@@ -27,13 +27,13 @@
  * @typedef {object} Animations
  * @property {Record<string, boolean>} [libraries]  false: switched off for this model
  * @property {Record<string, boolean>} [clips]  false: switched off for this model
- * @property {Record<string, string[] | null>} [roles]  the clips a role plays; null: nothing
+ * @property {Record<string, Array<string> | null>} [roles]  the clips a role plays; null: nothing
  */
 
 /**
  * @typedef {object} Accessories
  * @property {Record<string, boolean>} [sockets]  false: this model wears nothing there
- * @property {Record<string, string[]>} [items]  the items a socket allows
+ * @property {Record<string, Array<string>>} [items]  the items a socket allows
  * @property {Record<string, Record<string, Placement>>} [placement]  by socket, then item
  */
 
@@ -48,9 +48,9 @@
 /**
  * A placement with every field filled in.
  * @typedef {object} FullPlacement
- * @property {number[]} offset
+ * @property {Array<number>} offset
  * @property {number} scale
- * @property {number[]} rotation
+ * @property {Array<number>} rotation
  */
 
 export const FORMAT = 1;
@@ -123,7 +123,7 @@ function canonical(value) {
 /**
  * The table `path` names inside `doc`, made if it is not there.
  * @param {Settings} doc
- * @param {string[]} path
+ * @param {Array<string>} path
  * @returns {Record<string, any>}
  */
 function table(doc, path) {
@@ -191,7 +191,7 @@ export function roleMode(doc, role) {
 /**
  * @param {Settings} doc
  * @param {string} role
- * @returns {string[]}
+ * @returns {Array<string>}
  */
 export const roleClips = (doc, role) => doc.animations?.roles?.[role] ?? [];
 
@@ -201,7 +201,7 @@ export const roleClips = (doc, role) => doc.animations?.roles?.[role] ?? [];
  * @param {Settings} doc
  * @param {string} role
  * @param {RoleMode} mode
- * @param {string[]} [seed]
+ * @param {Array<string>} [seed]
  */
 export function setRoleMode(doc, role, mode, seed = []) {
   const roles = table(doc, ["animations", "roles"]);
@@ -291,7 +291,7 @@ export function itemOn(doc, socket, item) {
  * @param {string} socket
  * @param {string} item
  * @param {boolean} on
- * @param {string[]} all  every item offered on the socket
+ * @param {Array<string>} all  every item offered on the socket
  */
 export function setItem(doc, socket, item, on, all) {
   const items = table(doc, ["accessories", "items"]);

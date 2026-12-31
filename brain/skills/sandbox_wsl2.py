@@ -76,7 +76,7 @@ import shlex
 import time
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 
 from brain.process import MAX_OUTPUT_BYTES, ProcessResult
 from brain.skills.audit import AuditLog
@@ -203,7 +203,7 @@ async def wsl2_status(
     return status
 
 
-def _windows_path_to_mnt(path: Path) -> str:
+def _windows_path_to_mnt(path: PurePath) -> str:
     """`C:\\Users\\x\\y` -> `/mnt/c/Users/x/y`: the fixed, long-documented
     convention WSL itself mounts Windows drives under (not something this
     module sets up or can change) -- used only for the one-time copy of a

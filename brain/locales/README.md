@@ -22,6 +22,7 @@ each one in a comment. Every section is optional.
 | `speech.cues` | Sounds said for `*sigh*` and the like | for the turn's language |
 | `gendered_lines` | Variants of a line in `messages` by `self_*` or `user_*` gender; the plain line is the neutral one | for the turn's language |
 | `user_gender` | The user saying their gender | all languages at once |
+| `user_name` | How a note about the user states their name (`{name}` marks where it goes), and words that are not names | all languages at once |
 | `language_names` | What speakers call other languages | all languages at once |
 | `identify` | Recognising the language of typed text | all languages at once |
 | `answers` | Yes, no and permission answers | all languages at once |

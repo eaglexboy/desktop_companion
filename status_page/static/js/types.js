@@ -39,16 +39,16 @@
  * One choice the form offers, with the reason when it does not apply to the chosen body.
  * @typedef {object} Control
  * @property {boolean} available
- * @property {string[]} choices
+ * @property {Array<string>} choices
  * @property {string | null} reason
  */
 
 /**
  * Where an accessory that is a model file goes, and how it is skinned.
  * @typedef {object} Placement
- * @property {number[]} offset
+ * @property {Array<number>} offset
  * @property {number} scale
- * @property {number[]} rotation
+ * @property {Array<number>} rotation
  * @property {string} skin
  */
 
@@ -71,13 +71,13 @@
 /**
  * What colors what, so a color nothing uses can be switched off.
  * @typedef {object} Colors
- * @property {string[]} body
+ * @property {Array<string>} body
  * @property {boolean} surface
- * @property {string[]} outfit
- * @property {string[]} footwear
- * @property {Record<string, string[]>} accessories
- * @property {Record<string, string[]>} models
- * @property {Record<string, string[]> | undefined} [hair_models]  the model files that are hair or a beard; absent from an older brain
+ * @property {Array<string>} outfit
+ * @property {Array<string>} footwear
+ * @property {Record<string, Array<string>>} accessories
+ * @property {Record<string, Array<string>>} models
+ * @property {Record<string, Array<string>> | undefined} [hair_models]  the model files that are hair or a beard; absent from an older brain
  * @property {ColorReasons} reasons
  */
 
@@ -107,8 +107,8 @@
 
 /**
  * @typedef {object} Options
- * @property {Material[]} materials
- * @property {Body[]} bodies
+ * @property {Array<Material>} materials
+ * @property {Array<Body>} bodies
  */
 
 /**
@@ -120,38 +120,38 @@
  * @typedef {object} Looks
  * @property {number | null} current
  * @property {boolean} locked
- * @property {LookEntry[]} looks
+ * @property {Array<LookEntry>} looks
  */
 
 /**
  * @typedef {object} ClipPart
  * @property {string} clip
- * @property {string[]} roles
+ * @property {Array<string>} roles
  */
 
 /**
  * @typedef {object} Clip
  * @property {string} name
- * @property {string[]} roles
- * @property {ClipPart[]} [part_of]  the clips this one is an ingredient of
+ * @property {Array<string>} roles
+ * @property {Array<ClipPart>} [part_of]  the clips this one is an ingredient of
  * @property {number} speed
  */
 /**
  * @typedef {object} ClipSource
  * @property {string} library
- * @property {string[]} gaps
+ * @property {Array<string>} gaps
  */
 /** @typedef {Clip & ClipSource} ClipRow */
 /**
  * @typedef {object} Library
  * @property {string} name
- * @property {string[]} gaps
- * @property {Clip[]} clips
+ * @property {Array<string>} gaps
+ * @property {Array<Clip>} clips
  */
 /**
  * @typedef {object} Animations
  * @property {boolean} model
- * @property {Library[]} libraries
+ * @property {Array<Library>} libraries
  */
 
 /** @typedef {"queued" | "building" | "rendering" | "ready" | "failed" | "cancelled"} PreviewState */
@@ -173,7 +173,7 @@
  * @typedef {object} StartGroup
  * @property {string} id
  * @property {string} label
- * @property {StartItem[]} items
+ * @property {Array<StartItem>} items
  */
 
 /**

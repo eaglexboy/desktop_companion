@@ -33,6 +33,9 @@ from brain.capacity import USER_TASK, InferenceCapacityGovernor
 from brain.config import Settings
 from brain.events import emit
 from brain.idle import gate as idle_gate
+from brain.idle.home import CompanionHome
+from brain.idle.suggest import Suggester
+from brain.llm_pool import Thinking, thinking
 from brain.messages import ui
 from brain.skills.approval import Question
 from brain.skills.permissions import Access, TaskGrant
@@ -44,6 +47,7 @@ logger = logging.getLogger("deskmate.agents")
 PROGRESS = "agent_task_progress"
 COMPLETE = "agent_task_complete"
 MAX_GOAL = 1000
+MAX_IDLE_GOAL = 6000  # an idle goal carries the whole persona
 
 
 def how_long(seconds: float) -> str:
@@ -76,6 +80,17 @@ class IdleJob:
     gate: Callable[..., object]
     backend: str
     finished: Callable[[Task], Awaitable[None]] | None = None
+    # For a run on the local model: let it think, up to `think_limit` tokens a request (None = no cap),
+    # and hand what it thought, with the task's id, to `on_thought`.
+    think: bool = False
+    think_limit: int | None = None
+    on_thought: Callable[[str, str], None] | None = None
+    # Hears, with the task's id, all it was first sent (its instructions and first message).
+    on_prompt: Callable[[str, str], None] | None = None
+    # Its own folder for files it keeps, seen by its commands as /home/companion (brain/idle/home.py).
+    home: CompanionHome | None = None
+    # Looks the public skill hub up and leaves links to skills it would like the user to review.
+    suggester: Suggester | None = None
 
 
 @dataclass(frozen=True)
@@ -245,7 +260,7 @@ class TaskManager:
         message: what it allows (folders, the network) is confirmed with them
         before the agent starts, and counts for this task only."""
         cfg = self._settings().agents
-        goal = " ".join(goal.split())[:MAX_GOAL]
+        goal = " ".join(goal.split())[: MAX_IDLE_GOAL if idle else MAX_GOAL]
         if not cfg.enabled:
             raise TaskRefused("tasks are turned off ([agents] enabled)")
         if not self._available():
@@ -499,6 +514,14 @@ class TaskManager:
         quiet = start.idle
         if quiet is not None:
             idle_gate.install(quiet.gate)  # this task's own context only
+            if quiet.think and quiet.backend == "local":
+                keep = quiet.on_thought
+                thinking.set(
+                    Thinking(
+                        quiet.think_limit,
+                        (lambda text: keep(task_id, text)) if keep else None,
+                    )
+                )
         self._store.update(task_id, status=tasks.RUNNING)
         await self.refresh_presence()
         error = ""
@@ -557,6 +580,8 @@ class TaskManager:
                             ),
                             working_area=area,
                             grant=grant,
+                            home=quiet.home if quiet else None,
+                            suggester=quiet.suggester if quiet else None,
                             role=(
                                 planning.WORKER
                                 if task.plan_id
@@ -565,6 +590,8 @@ class TaskManager:
                             context=results_for(self._store, task),
                             language=start.language,
                         )
+                        if quiet and quiet.on_prompt:
+                            quiet.on_prompt(task_id, run.opening())
                         summary = await run.run()
                         summary += self._keep_result(task, area, run.result)
                         if not task.plan_id and not run.handed_off:
